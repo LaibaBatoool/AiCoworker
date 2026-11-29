@@ -257,23 +257,50 @@ fn edit_docx_tool(
 fn create_xlsx_tool(
     workspace_root: String,
     relative_path: String,
-    sheet_name: Option<String>,
-    headers: serde_json::Value,
-    rows: serde_json::Value,
+    args: serde_json::Value,
     confirmed: bool,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
     let ws = Workspace::new(&workspace_root)?;
     let action = format!("create_xlsx: {}", relative_path);
     checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
     snapshot_before(&ws, &action);
 
-    let result = create_xlsx(&ws, &relative_path, sheet_name, &headers, &rows);
+    let result = create_xlsx(&ws, &relative_path, &args);
     log_action(
         &ws,
         &PermissionTier::Mutating,
         &action,
         result.is_ok(),
-        &format!("{:?}", result),
+        &match &result { Ok(_) => "Ok".to_string(), Err(e) => e.clone() },
+    );
+    result
+}
+
+/// Mutating: edits an existing .xlsx in place (snapshot first, so it can be undone).
+#[tauri::command]
+fn edit_xlsx_tool(
+    workspace_root: String,
+    relative_path: String,
+    operations: serde_json::Value,
+    fingerprint: Option<String>,
+    confirmed: bool,
+) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let n = operations.as_array().map(|a| a.len()).unwrap_or(0);
+    let action = format!("edit_xlsx: {} ({} operations)", relative_path, n);
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    snapshot_before(&ws, &action);
+
+    let result = tools::xlsx_engine::edit_xlsx(&ws, &relative_path, &operations, fingerprint.as_deref());
+    log_action(
+        &ws,
+        &PermissionTier::Mutating,
+        &action,
+        result.is_ok(),
+        &match &result {
+            Ok(v) => v["changes"].as_array().map(|c| c.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")).unwrap_or_default(),
+            Err(e) => e.clone(),
+        },
     );
     result
 }
@@ -1164,6 +1191,7 @@ pub fn run() {
             read_docx_tool,
             edit_docx_tool,
             create_xlsx_tool,
+            edit_xlsx_tool,
             extract_archive_tool,
             create_archive_tool,
             merge_pdfs_tool,

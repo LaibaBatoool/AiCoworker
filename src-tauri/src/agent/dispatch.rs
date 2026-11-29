@@ -91,13 +91,22 @@ pub fn dispatch_tool_call(
         "create_xlsx" => crate::create_xlsx_tool(
             ws,
             get_str(args, "relative_path")?,
-            get_opt_str(args, "sheet_name"),
-            args.get("headers").cloned().unwrap_or(serde_json::Value::Null),
-            args.get("rows").cloned().unwrap_or(serde_json::Value::Null),
+            serde_json::json!({
+                "sheet_name": get_opt_str(args, "sheet_name"),
+                "headers": args.get("headers").cloned().unwrap_or_else(|| Value::Array(vec![])),
+                "rows": args.get("rows").cloned().unwrap_or_else(|| Value::Array(vec![])),
+            }),
             confirmed,
         )
         .and_then(to_value),
-                "extract_archive" => crate::extract_archive_tool(
+        "edit_xlsx" => crate::edit_xlsx_tool(
+            ws,
+            get_str(args, "relative_path")?,
+            args.get("operations").cloned().unwrap_or(serde_json::Value::Null),
+            get_opt_str(args, "fingerprint"),
+            confirmed,
+        ),
+        "extract_archive" => crate::extract_archive_tool(
             ws,
             get_str(args, "archive_relative_path")?,
             get_opt_str(args, "destination_relative_path"),

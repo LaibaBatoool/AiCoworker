@@ -116,6 +116,10 @@ function describe(name: string, a: any): string {
       return `Editing Word doc ${p} (${n} change${n === 1 ? "" : "s"})`;
     }
     case "create_xlsx": return `Building spreadsheet ${p}`;
+    case "edit_xlsx": {
+      const n = Array.isArray(a?.operations) ? a.operations.length : 0;
+      return `Editing spreadsheet ${p} (${n} change${n === 1 ? "" : "s"})`;
+    }
     case "read_spreadsheet": return `Reading spreadsheet ${p}`;
     case "list_directory": return `Looking inside ${p}`;
     case "search_files": return `Searching for ${a?.name_pattern || a?.content_pattern || "files"}`;
@@ -163,7 +167,7 @@ function icon(name: string): string {
        if (notesTool(name)) return notesIcon(notesTool(name)!);
        if (name.startsWith("mcp__")) return "🔌";
   const m: Record<string, string> = {
-    write_file: "✍️", edit_file: "🩹", read_file: "📖", create_docx: "📝", read_docx: "📘", edit_docx: "✏️", create_xlsx: "📊",
+    write_file: "✍️", edit_file: "🩹", read_file: "📖", create_docx: "📝", read_docx: "📘", edit_docx: "✏️", create_xlsx: "📊", edit_xlsx: "🧮",
     read_spreadsheet: "📊", list_directory: "📂", search_files: "🔎", get_file_metadata: "ℹ️",
     create_directory: "📁", delete_file: "🗑️", move_rename: "↪️", execute_command: "⌨️",
     fetch_url: "🌐", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
@@ -238,10 +242,25 @@ const colName = (i: number) => {
   return s;
 };
 
+function cellText(v: any): { text: string; cls: string } {
+  if (v === undefined || v === null) return { text: "", cls: "" };
+  if (typeof v === "number") return { text: v.toLocaleString(), cls: "lr-num" };
+  if (typeof v === "object" && v.formula) return { text: `=${String(v.formula).replace(/^=/, "")}`, cls: "lr-num lr-formula" };
+  if (typeof v === "object" && v.date) return { text: String(v.date), cls: "lr-num" };
+  if (typeof v === "object" && "text" in v) return { text: String(v.text), cls: "" };
+  return { text: String(v), cls: "" };
+}
+
 function SheetStage({ args }: { args: any }) {
-  const headers: string[] = Array.isArray(args?.headers) ? args.headers.map(String) : [];
-  const rows: any[][] = Array.isArray(args?.rows) ? args.rows.slice(0, 60) : [];
+  // one-sheet form, or the first of "sheets"
+  const all: any[] = Array.isArray(args?.sheets) && args.sheets.length ? args.sheets : [args];
+  const sh = all[0] ?? {};
+  const headers: string[] = Array.isArray(sh?.headers) ? sh.headers.map(String) : [];
+  const rows: any[][] = Array.isArray(sh?.rows) ? sh.rows.slice(0, 60) : [];
   const cols = Math.max(headers.length, ...rows.map((r) => (Array.isArray(r) ? r.length : 0)), 1);
+  const charts: any[] = Array.isArray(sh?.charts) ? sh.charts : [];
+  const names: string[] = all.map((x, i) => String(x?.name ?? x?.sheet_name ?? `Sheet${i + 1}`));
+  const hasHeader = headers.length > 0;
   return (
     <div className="lr-window">
       <div className="lr-window-bar"><span className="lr-dots" /><span className="lr-tab">{shortName(args?.relative_path ?? "sheet.xlsx")}</span></div>
@@ -251,23 +270,94 @@ function SheetStage({ args }: { args: any }) {
             <tr><th className="lr-corner" />{Array.from({ length: cols }, (_, i) => <th key={i}>{colName(i)}</th>)}</tr>
           </thead>
           <tbody>
-            <tr className="lr-row lr-header-row" style={{ animationDelay: "0ms" }}>
-              <td className="lr-rownum">1</td>
-              {Array.from({ length: cols }, (_, i) => <td key={i}>{headers[i] ?? ""}</td>)}
-            </tr>
+            {hasHeader && (
+              <tr className="lr-row lr-header-row" style={{ animationDelay: "0ms" }}>
+                <td className="lr-rownum">1</td>
+                {Array.from({ length: cols }, (_, i) => <td key={i}>{headers[i] ?? ""}</td>)}
+              </tr>
+            )}
             {rows.map((r, ri) => (
               <tr className="lr-row" key={ri} style={{ animationDelay: `${Math.min(ri + 1, 40) * 70}ms` }}>
-                <td className="lr-rownum">{ri + 2}</td>
+                <td className="lr-rownum">{ri + (hasHeader ? 2 : 1)}</td>
                 {Array.from({ length: cols }, (_, i) => {
-                  const v = Array.isArray(r) ? r[i] : undefined;
-                  return <td key={i} className={typeof v === "number" ? "lr-num" : ""}>{v === undefined || v === null ? "" : String(v)}</td>;
+                  const c = cellText(Array.isArray(r) ? r[i] : undefined);
+                  return <td key={i} className={c.cls}>{c.text}</td>;
                 })}
               </tr>
             ))}
           </tbody>
         </table>
+        {charts.length > 0 && (
+          <div className="lr-sheet-charts">
+            {charts.slice(0, 6).map((c, i) => (
+              <span key={i} className="lr-chart-chip">📈 {String(c?.type ?? "column")} chart{c?.title ? `: ${String(c.title)}` : ""}</span>
+            ))}
+          </div>
+        )}
       </div>
-      {args?.sheet_name && <div className="lr-sheet-tab">{String(args.sheet_name)}</div>}
+      <div className="lr-sheet-tabs">
+        {names.map((n, i) => <div key={i} className={`lr-sheet-tab${i === 0 ? " on" : ""}`}>{n}</div>)}
+      </div>
+    </div>
+  );
+}
+
+function XlsxOp({ o, i }: { o: any; i: number }) {
+  const delay = { animationDelay: `${Math.min(i, 30) * 140}ms` };
+  const on = o?.sheet ? `${o.sheet}!` : "";
+  const cells = (m: any) => Object.entries(m ?? {}).slice(0, 8).map(([k, v]) => `${k} = ${cellText(v).text}`).join(", ") + (Object.keys(m ?? {}).length > 8 ? " …" : "");
+  switch (o?.op) {
+    case "set_cells":
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag">cells</span>{on}{o.cells ? cells(o.cells) : `${o.start ?? "?"}: ${Array.isArray(o.values) ? o.values.length : 0} row(s)`}</li>;
+    case "format":
+      return (
+        <li className="lr-block lr-op" style={delay}>
+          <span className="lr-op-tag fmt">format</span>{on}{String(o.range ?? "")}: {[fmtWords({ ...o, style: undefined, number_format: undefined }), o.fill ? `fill ${o.fill}` : "", o.number_format ? `format ${o.number_format}` : "", o.border ? `border ${o.border}` : ""].filter(Boolean).join(", ")}
+          {o.fill && <span className="lr-swatch" style={{ background: runStyle({ color: o.fill }).color }} />}
+        </li>
+      );
+    case "column_width":
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag">width</span>{on}column {String(o.columns ?? "")} → {String(o.width ?? "auto")}</li>;
+    case "freeze":
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag">freeze</span>{on}{o.rows ?? 1} row(s), {o.cols ?? 0} column(s)</li>;
+    case "append_rows":
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag add">add rows</span>{on}{Array.isArray(o.rows) ? o.rows.slice(0, 3).map((r: any[]) => (r ?? []).map((v) => cellText(v).text).join(" | ")).join(" ; ") : ""}{Array.isArray(o.rows) && o.rows.length > 3 ? ` … (${o.rows.length} rows)` : ""}</li>;
+    case "insert_rows":
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag add">insert rows</span>{on}{o.count ?? 1} before row {o.before}</li>;
+    case "delete_rows":
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag del">delete rows</span>{on}{o.from}–{(o.from ?? 0) + (o.count ?? 1) - 1}</li>;
+    case "merge":
+    case "unmerge":
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag fmt">{o.op}</span>{on}{String(o.range ?? "")}</li>;
+    case "add_sheet":
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag add">new sheet</span>“{String(o.name ?? "")}”</li>;
+    case "rename_sheet":
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag">rename</span>“{String(o.sheet ?? "")}” → “{String(o.new_name ?? "")}”</li>;
+    default:
+      return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag">{String(o?.op ?? "?")}</span>{JSON.stringify(o).slice(0, 120)}</li>;
+  }
+}
+
+// edit_xlsx: planned changes, then what the backend confirms
+function XlsxEditStage({ card }: { card: Card }) {
+  const ops: any[] = Array.isArray(card.args?.operations) ? card.args.operations.slice(0, 40) : [];
+  let done: string[] = [];
+  if (card.status === "ok") {
+    const m = card.preview.match(/"changes":\s*(\[[^\]]*\])/);
+    try { if (m) done = JSON.parse(m[1]); } catch { /* clipped preview */ }
+  }
+  return (
+    <div className="lr-read lr-docedit">
+      <div className="lr-read-title">📊 {shortName(card.args?.relative_path ?? "book.xlsx")} <span className="lr-muted">— charts and formatting are kept</span></div>
+      <ol className="lr-ops">{ops.map((o, i) => <XlsxOp key={i} o={o} i={i} />)}</ol>
+      {card.status === "waiting" && <div className="lr-amber">⏸ waiting for your approval</div>}
+      {card.status === "error" && <div className="lr-card-err">{card.preview.slice(0, 300)}</div>}
+      {card.status === "ok" && (
+        <>
+          <div className="lr-sub">Saved ✓ (a snapshot was taken first)</div>
+          {done.length > 0 && <ul className="lr-doc-done">{done.map((d, i) => <li key={i}>✓ {d}</li>)}</ul>}
+        </>
+      )}
     </div>
   );
 }
@@ -542,6 +632,7 @@ function Stage({ card, root }: { card: Card; root: string }) {
     case "write_file": return <EditorStage key={card.id} path={a.relative_path ?? ""} content={String(a.content ?? "")} />;
     case "edit_file": return <DiffStage key={card.id} path={a.relative_path ?? ""} oldText={String(a.old_text ?? "")} newText={String(a.new_text ?? "")} />;
     case "create_xlsx": return <SheetStage key={card.id} args={a} />;
+    case "edit_xlsx": return <XlsxEditStage key={card.id} card={card} />;
     case "create_docx": return <DocStage key={card.id} args={a} />;
     case "edit_docx": return <DocEditStage key={card.id} card={card} />;
     case "execute_command": return <TerminalStage key={card.id} command={String(a.command ?? "")} card={card} />;

@@ -71,7 +71,7 @@ pub fn group_of(tool: &str) -> &'static str {
         return "connections";
     }
     match tool {
-        "create_docx" | "read_docx" | "edit_docx" | "create_xlsx" | "read_spreadsheet" | "convert_to_pdf" | "merge_pdfs" | "extract_pdf_pages" => "office",
+        "create_docx" | "read_docx" | "edit_docx" | "create_xlsx" | "edit_xlsx" | "read_spreadsheet" | "convert_to_pdf" | "merge_pdfs" | "extract_pdf_pages" => "office",
         "fetch_url" => "web",
         "extract_archive" | "create_archive" => "archive",
         "git_diff" | "git_status" | "git_log" | "git_commit" | "list_snapshots" | "restore_snapshot" => "git",

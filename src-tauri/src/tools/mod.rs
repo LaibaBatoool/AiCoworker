@@ -20,6 +20,7 @@ pub mod office_docs;
 pub mod xmldom;
 pub mod docx_engine;
 pub mod imagegen;
+pub mod xlsx_engine;
 pub mod archive;
 pub mod read_spreadsheet;
 pub mod pdf_pages;

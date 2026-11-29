@@ -2,8 +2,9 @@
 //!
 //! Safe (read-only) tool. Safety/size properties:
 //!  - path goes through Workspace::resolve (boundary check)
-//!  - formulas are NEVER returned or evaluated: only the value Excel last
-//!    saved for each cell (calamine reads cached values)
+//!  - formulas are NEVER evaluated: cells show the value Excel last saved;
+//!    for .xlsx/.xlsm the formula TEXT is listed separately ("formulas")
+//!  - .xlsx/.xlsm also get a fingerprint, so edit_xlsx can refuse a stale file
 //!  - paging: at most MAX_ROWS_PER_CALL rows per call (start_row/max_rows),
 //!    each cell clipped to MAX_CELL_CHARS, file size capped
 //!  - cell text is untrusted data (the tool description says so)
@@ -35,6 +36,12 @@ pub struct SpreadsheetData {
     pub rows: Vec<Vec<Value>>,
     /// true if more rows exist after the ones returned.
     pub truncated: bool,
+    /// Formula text of cells in the returned rows, by address ("B6": "SUM(B2:B5)").
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub formulas: std::collections::BTreeMap<String, String>,
+    /// .xlsx/.xlsm only: pass to edit_xlsx so it refuses a file changed in the meantime.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }
 
 fn clip(s: &str) -> String {
@@ -189,6 +196,9 @@ pub fn read_spreadsheet(
     let start = start_row.unwrap_or(1).max(1);
     let limit = max_rows.unwrap_or(DEFAULT_ROWS).clamp(1, MAX_ROWS_PER_CALL);
 
+    let mut formula_cells: Vec<(u32, u32, String)> = Vec::new(); // (row, col) 0-based absolute
+    let mut range_start_row: u32 = 0;
+
     // Collect the whole used area as JSON cells, then page it.
     let (sheet, sheets, all_rows, first_cell): (String, Vec<String>, Vec<Vec<Value>>, String) = match ext.as_str() {
         "csv" | "tsv" => {
@@ -231,6 +241,15 @@ pub fn read_spreadsheet(
                 None => "A1".to_string(),
             };
             let rows = range.rows().map(|r| r.iter().map(cell_to_json).collect()).collect();
+            range_start_row = range.start().map(|(r, _)| r).unwrap_or(0);
+            if let Ok(fr) = wb.worksheet_formula(&chosen) {
+                let (fr0, fc0) = fr.start().unwrap_or((0, 0));
+                for (r, c, f) in fr.used_cells() {
+                    if !f.is_empty() {
+                        formula_cells.push((fr0 + r as u32, fc0 + c as u32, f.clone()));
+                    }
+                }
+            }
             (chosen, names, rows, first)
         }
         other => {
@@ -246,6 +265,20 @@ pub fn read_spreadsheet(
     let page: Vec<Vec<Value>> = all_rows.into_iter().skip(start - 1).take(limit).collect();
     let truncated = start - 1 + page.len() < total_rows;
 
+    let first_abs = range_start_row + (start as u32 - 1);
+    let last_abs = first_abs + page.len() as u32;
+    let formulas = formula_cells
+        .into_iter()
+        .filter(|(r, _, _)| *r >= first_abs && *r < last_abs)
+        .take(500)
+        .map(|(r, c, f)| (format!("{}{}", col_letters(c as usize), r + 1), clip(&f)))
+        .collect();
+    let fingerprint = if ext == "xlsx" || ext == "xlsm" {
+        fs::read(&path).ok().map(|b| crate::tools::xlsx_engine::fingerprint_of(&b))
+    } else {
+        None
+    };
+
     Ok(SpreadsheetData {
         sheet,
         sheets,
@@ -255,6 +288,8 @@ pub fn read_spreadsheet(
         first_cell,
         rows: page,
         truncated,
+        formulas,
+        fingerprint,
     })
 }
 
@@ -321,7 +356,10 @@ mod tests {
         assert_eq!(last.rows.len(), 2);
         assert_eq!(last.rows[1][1], json!(31375), "formula cell returns its cached value");
         assert!(!last.truncated);
-        assert!(!serde_json::to_string(&last).unwrap().contains("SUM("), "formula text must never be returned");
+        // formula text comes back separately (as data), only for the rows on this page
+        assert_eq!(last.formulas.get("B252").map(|s| s.as_str()), Some("SUM(B2:B251)"));
+        assert!(q2.formulas.is_empty(), "row 252 is not on the first page");
+        assert_eq!(last.fingerprint.as_deref().map(|f| f.len()), Some(12));
 
         let err = read_spreadsheet(&w, "sales.xlsx", Some("Q9"), None, None).unwrap_err();
         assert!(err.contains("Q1") && err.contains("Q2"), "error should list real sheet names");

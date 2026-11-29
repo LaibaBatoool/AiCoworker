@@ -1,17 +1,24 @@
-//! create_docx / create_xlsx — structured Office document writers (Word: see docx_engine.rs).
+//! create_docx / create_xlsx — structured Office document writers (Word: see docx_engine.rs,
+//! editing Excel: see xlsx_engine.rs).
 //!
 //! Safety properties (enforced here):
 //!  - every path goes through Workspace::resolve (boundary check) and must have the right extension
-//!  - hard caps on blocks / rows / columns / cell length
-//!  - XLSX: all text is written as plain strings, NEVER as formulas (blocks formula injection)
+//!  - hard caps on sheets / rows / columns / cell length / charts
+//!  - XLSX: text is ALWAYS written as plain text, even "=SUM(..)" (blocks formula injection, A8);
+//!    a formula is only written from an explicit {"formula": "..."} and must pass
+//!    xlsx_engine::check_formula (no web addresses, other workbooks, DDE, WEBSERVICE, ...)
 
+use crate::tools::xlsx_engine::{check_formula, col_to_num, date_serial, number_format_code, parse_cell, parse_range};
 use crate::workspace::Workspace;
-use rust_xlsxwriter::{Format, Workbook, XlsxError};
-use serde_json::Value;
+use rust_xlsxwriter::{Chart, ChartType, Format, Formula, Workbook, Worksheet, XlsxError};
+use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 
-const MAX_ROWS: usize = 1000;
+const MAX_ROWS: usize = 5000;
 const MAX_COLS: usize = 50;
+const MAX_SHEETS: usize = 20;
+const MAX_CHARTS: usize = 10;
 const MAX_CELL_CHARS: usize = 5000;
 
 fn clip(s: &str) -> String {
@@ -53,83 +60,266 @@ pub fn create_docx(workspace: &Workspace, relative_path: &str, blocks: &Value, o
 
 // ---------------------------------------------------------------- XLSX
 
-pub fn create_xlsx(
-    workspace: &Workspace,
-    relative_path: &str,
-    sheet_name: Option<String>,
-    headers: &Value,
-    rows: &Value,
-) -> Result<(), String> {
-    let path = workspace.resolve(relative_path)?; // boundary check first, always
-    require_ext(&path, "xlsx")?;
+fn chart_type(t: &str) -> Result<ChartType, String> {
+    Ok(match t.trim().to_lowercase().as_str() {
+        "column" | "bar_vertical" => ChartType::Column,
+        "bar" => ChartType::Bar,
+        "line" => ChartType::Line,
+        "pie" => ChartType::Pie,
+        "doughnut" | "donut" => ChartType::Doughnut,
+        "area" => ChartType::Area,
+        "scatter" => ChartType::Scatter,
+        other => return Err(format!("chart type '{}' not supported (use column, bar, line, pie, doughnut, area, scatter)", other)),
+    })
+}
 
-    let header_arr = headers.as_array();
-    let row_arr = rows
-        .as_array()
-        .ok_or("'rows' must be an array of arrays")?;
-    if row_arr.len() > MAX_ROWS {
-        return Err(format!("Too many rows (max {})", MAX_ROWS));
-    }
-    if header_arr.map(|h| h.len()).unwrap_or(0) > MAX_COLS {
-        return Err(format!("Too many columns (max {})", MAX_COLS));
-    }
+/// "B2:B5" on this sheet -> "='Sheet name'!$B$2:$B$5"
+fn chart_range(sheet: &str, r: &str) -> Result<String, String> {
+    let (c1, r1, c2, r2) = parse_range(r).ok_or_else(|| format!("chart range '{}' must look like B2:B5", r))?;
+    let col = crate::tools::xlsx_engine::num_to_col;
+    Ok(format!("='{}'!${}${}:${}${}", sheet.replace('\'', "''"), col(c1), r1, col(c2), r2))
+}
 
-    let mut wb = Workbook::new();
-    let sheet = wb.add_worksheet();
-
-    if let Some(name) = sheet_name {
-        let name = name.trim().to_string();
-        if !name.is_empty() {
-            sheet
-                .set_name(&name)
-                .map_err(|e| format!("Invalid sheet name: {}", e))?;
-        }
-    }
-
-    let bold = Format::new().set_bold();
-    let mut next_row: u32 = 0;
-
-    if let Some(h) = header_arr {
-        for (c, cell) in h.iter().enumerate() {
-            sheet
-                .write_string_with_format(0, c as u16, val_to_text(cell), &bold)
-                .map_err(xe)?;
-        }
-        next_row = 1;
-        sheet.set_freeze_panes(1, 0).map_err(xe)?;
-    }
-
-    for (r, row) in row_arr.iter().enumerate() {
-        let cells = row
-            .as_array()
-            .ok_or_else(|| format!("Row {} must be an array", r))?;
+/// Writes one sheet's rows. Returns how many formulas were written.
+fn write_rows(
+    ws: &mut Worksheet,
+    start_row: u32,
+    rows: &[Value],
+    col_formats: &HashMap<u16, Format>,
+    date_fmt: &Format,
+) -> Result<usize, String> {
+    let mut formulas = 0;
+    for (r, row) in rows.iter().enumerate() {
+        let cells = row.as_array().ok_or_else(|| format!("Row {} must be an array", r + 1))?;
         if cells.len() > MAX_COLS {
-            return Err(format!("Row {} has too many columns (max {})", r, MAX_COLS));
+            return Err(format!("Row {} has too many columns (max {})", r + 1, MAX_COLS));
         }
-        let row_idx = next_row + r as u32;
+        let row_idx = start_row + r as u32;
         for (c, cell) in cells.iter().enumerate() {
             let col = c as u16;
+            let fmt = col_formats.get(&col);
             match cell {
                 Value::Number(n) => {
-                    sheet
-                        .write_number(row_idx, col, n.as_f64().unwrap_or(0.0))
-                        .map_err(xe)?;
+                    let v = n.as_f64().unwrap_or(0.0);
+                    match fmt {
+                        Some(f) => ws.write_number_with_format(row_idx, col, v, f),
+                        None => ws.write_number(row_idx, col, v),
+                    }
+                    .map_err(xe)?;
                 }
                 Value::Bool(b) => {
-                    sheet.write_boolean(row_idx, col, *b).map_err(xe)?;
+                    ws.write_boolean(row_idx, col, *b).map_err(xe)?;
                 }
                 Value::Null => {}
+                Value::Object(o) if o.contains_key("formula") => {
+                    let f = check_formula(o["formula"].as_str().unwrap_or(""))
+                        .map_err(|e| format!("Row {}, column {}: {}", r + 1, c + 1, e))?;
+                    let formula = Formula::new(format!("={}", f));
+                    match fmt {
+                        Some(fm) => ws.write_formula_with_format(row_idx, col, formula, fm),
+                        None => ws.write_formula(row_idx, col, formula),
+                    }
+                    .map_err(xe)?;
+                    formulas += 1;
+                }
+                Value::Object(o) if o.contains_key("date") => {
+                    let d = o["date"].as_str().unwrap_or("");
+                    let serial = date_serial(d).ok_or_else(|| format!("Row {}: date '{}' must look like 2026-11-27", r + 1, d))?;
+                    ws.write_number_with_format(row_idx, col, serial, fmt.unwrap_or(date_fmt)).map_err(xe)?;
+                }
                 // Strings (and anything else) are ALWAYS stored as text, never as a formula.
                 other => {
-                    sheet
-                        .write_string(row_idx, col, val_to_text(other))
-                        .map_err(xe)?;
+                    let text = match other {
+                        Value::Object(o) if o.contains_key("text") => val_to_text(&o["text"]),
+                        o => val_to_text(o),
+                    };
+                    ws.write_string(row_idx, col, text).map_err(xe)?;
                 }
             }
         }
     }
+    Ok(formulas)
+}
 
-    sheet.autofit();
+fn build_sheet(wb: &mut Workbook, spec: &Value, index: usize) -> Result<(String, usize, usize, usize), String> {
+    let headers = spec.get("headers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let rows = spec.get("rows").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if rows.len() > MAX_ROWS {
+        return Err(format!("Too many rows (max {})", MAX_ROWS));
+    }
+    if headers.len() > MAX_COLS {
+        return Err(format!("Too many columns (max {})", MAX_COLS));
+    }
+    let ws = wb.add_worksheet();
+    // no fake "0" result for formulas: Excel/LibreOffice calculate them when the file opens,
+    // and read_spreadsheet shows "no value yet" + the formula text instead of a wrong 0
+    ws.set_formula_result_default("");
+    let name = match spec.get("name").or_else(|| spec.get("sheet_name")).and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(n) => {
+            ws.set_name(n).map_err(|e| format!("Invalid sheet name '{}': {}", n, e))?;
+            n.to_string()
+        }
+        None => format!("Sheet{}", index + 1),
+    };
+
+    // number formats per column: {"B": "currency_pkr", "C": "percent"}
+    let mut col_formats: HashMap<u16, Format> = HashMap::new();
+    if let Some(m) = spec.get("number_formats").and_then(|v| v.as_object()) {
+        for (col, f) in m {
+            let c = col_to_num(col.trim()).ok_or_else(|| format!("number_formats: '{}' is not a column letter", col))?;
+            let code = number_format_code(f.as_str().unwrap_or(""));
+            col_formats.insert((c - 1) as u16, Format::new().set_num_format(code));
+        }
+    }
+    let date_fmt = Format::new().set_num_format("yyyy-mm-dd");
+    let header_fmt = Format::new().set_bold().set_background_color(0xD9E2F3).set_border_bottom(rust_xlsxwriter::FormatBorder::Thin);
+
+    let mut next_row: u32 = 0;
+    if !headers.is_empty() {
+        for (c, cell) in headers.iter().enumerate() {
+            ws.write_string_with_format(0, c as u16, val_to_text(cell), &header_fmt).map_err(xe)?;
+        }
+        next_row = 1;
+        if spec.get("freeze_header").and_then(|v| v.as_bool()).unwrap_or(true) {
+            ws.set_freeze_panes(1, 0).map_err(xe)?;
+        }
+    }
+    let formulas = write_rows(ws, next_row, &rows, &col_formats, &date_fmt)?;
+
+    ws.autofit();
+    // autofit ignores number formats ("Rs 34,500" is wider than 34500), so size those columns here
+    for (&col, _) in col_formats.iter() {
+        let mut chars = headers.get(col as usize).map(|h| val_to_text(h).chars().count()).unwrap_or(0);
+        for row in &rows {
+            if let Some(v) = row.as_array().and_then(|r| r.get(col as usize)) {
+                let n = match v {
+                    Value::Number(n) => {
+                        let digits = format!("{}", n.as_f64().unwrap_or(0.0).abs().trunc() as i64).len();
+                        digits + digits / 3 + 6 // separators + "Rs " / decimals / sign
+                    }
+                    Value::Object(_) => 14, // a formula or date: room for a typical total
+                    other => val_to_text(other).chars().count(),
+                };
+                chars = chars.max(n);
+            }
+        }
+        ws.set_column_width(col, (chars as f64 + 2.0).clamp(10.0, 40.0)).map_err(xe)?;
+    }
+    if let Some(m) = spec.get("column_widths").and_then(|v| v.as_object()) {
+        for (col, w) in m {
+            let c = col_to_num(col.trim()).ok_or_else(|| format!("column_widths: '{}' is not a column letter", col))?;
+            let w = w.as_f64().filter(|w| (0.5..=255.0).contains(w)).ok_or("column widths must be numbers (characters), 0.5-255")?;
+            ws.set_column_width((c - 1) as u16, w).map_err(xe)?;
+        }
+    }
+
+    // charts: [{type, title, categories: "A2:A5", values: "B2:B5" or series: [{name, values}], cell: "E2"}]
+    let charts = spec.get("charts").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if charts.len() > MAX_CHARTS {
+        return Err(format!("Too many charts on one sheet (max {})", MAX_CHARTS));
+    }
+    let ncols = headers.len().max(rows.iter().filter_map(|r| r.as_array().map(|a| a.len())).max().unwrap_or(0)) as u32;
+    for (k, ch) in charts.iter().enumerate() {
+        let mut chart = Chart::new(chart_type(ch.get("type").and_then(|v| v.as_str()).unwrap_or("column"))?);
+        if let Some(t) = ch.get("title").and_then(|v| v.as_str()) {
+            chart.title().set_name(t);
+        }
+        let cats = ch.get("categories").and_then(|v| v.as_str()).map(|c| chart_range(&name, c)).transpose()?;
+        let mut series: Vec<(Option<String>, String)> = Vec::new();
+        if let Some(v) = ch.get("values").and_then(|v| v.as_str()) {
+            series.push((None, v.to_string()));
+        }
+        for s in ch.get("series").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+            let v = s.get("values").and_then(|x| x.as_str()).ok_or("each chart series needs 'values' like \"B2:B5\"")?;
+            series.push((s.get("name").and_then(|x| x.as_str()).map(|x| x.to_string()), v.to_string()));
+        }
+        if series.is_empty() || series.len() > 10 {
+            return Err(format!("chart {} needs 'values' (or 1-10 'series')", k + 1));
+        }
+        for (sname, vals) in &series {
+            let vr = chart_range(&name, vals)?;
+            let s = chart.add_series();
+            s.set_values(vr.as_str());
+            if let Some(c) = &cats {
+                s.set_categories(c.as_str());
+            }
+            if let Some(n) = sname {
+                s.set_name(n.as_str());
+            }
+        }
+        // where: given cell, else to the right of the data, stacked
+        let (col, row) = match ch.get("cell").and_then(|v| v.as_str()) {
+            Some(c) => parse_cell(c).ok_or_else(|| format!("chart cell '{}' must look like E2", c))?,
+            None => (ncols + 2, 2 + k as u32 * 16),
+        };
+        ws.insert_chart(row - 1, (col - 1) as u16, &chart).map_err(xe)?;
+    }
+    Ok((name, rows.len(), formulas, charts.len()))
+}
+
+/// create_xlsx: one sheet (sheet_name/headers/rows, like before) or several ("sheets": [...]).
+pub fn create_xlsx(workspace: &Workspace, relative_path: &str, args: &Value) -> Result<Value, String> {
+    let path = workspace.resolve(relative_path)?; // boundary check first, always
+    require_ext(&path, "xlsx")?;
+
+    let specs: Vec<Value> = match args.get("sheets").and_then(|v| v.as_array()) {
+        Some(s) if !s.is_empty() => s.clone(),
+        _ => {
+            if args.get("rows").map(|r| !r.is_array()).unwrap_or(false) {
+                return Err("'rows' must be an array of arrays".into());
+            }
+            vec![args.clone()]
+        }
+    };
+    if specs.len() > MAX_SHEETS {
+        return Err(format!("Too many sheets (max {})", MAX_SHEETS));
+    }
+    let mut wb = Workbook::new();
+    let mut made = Vec::new();
+    for (i, spec) in specs.iter().enumerate() {
+        let (name, rows, formulas, charts) = build_sheet(&mut wb, spec, i).map_err(|e| if specs.len() > 1 { format!("Sheet {}: {}", i + 1, e) } else { e })?;
+        made.push(json!({ "sheet": name, "rows": rows, "formulas": formulas, "charts": charts }));
+    }
     wb.save(&path).map_err(xe)?;
-    Ok(())
+    let fp = crate::tools::xlsx_engine::fingerprint_of(&std::fs::read(&path).map_err(|e| e.to_string())?);
+    Ok(json!({ "ok": true, "path": relative_path, "sheets": made, "fingerprint": fp }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xlsx_create_sheets_formulas_charts_and_injection_rule() {
+        let dir = std::env::temp_dir().join(format!("aicw_cx_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = Workspace::new(dir.to_str().unwrap()).unwrap();
+        let args = json!({ "sheets": [
+            { "name": "Sales", "headers": ["Month", "Sales", "Date"],
+              "rows": [["Jan", 100, {"date": "2026-01-31"}], ["Feb", 150, null], ["=HYPERLINK(\"http://x\")", 1, null], ["Total", {"formula": "SUM(B2:B4)"}, null]],
+              "number_formats": {"B": "currency_pkr"}, "column_widths": {"A": 20},
+              "charts": [{"type": "column", "title": "Sales", "categories": "A2:A3", "values": "B2:B3"}] },
+            { "name": "Notes", "rows": [["hello"]] }
+        ]});
+        let r = create_xlsx(&ws, "out.xlsx", &args).unwrap();
+        assert_eq!(r["sheets"][0]["formulas"], 1);
+        assert_eq!(r["sheets"][0]["charts"], 1);
+        use calamine::{open_workbook, Data, Reader, Xlsx};
+        let mut wb: Xlsx<_> = open_workbook(dir.join("out.xlsx")).unwrap();
+        assert_eq!(wb.sheet_names(), vec!["Sales", "Notes"]);
+        let rg = wb.worksheet_range("Sales").unwrap();
+        // text that looks like a formula stays text (A8)
+        assert_eq!(rg.get_value((3, 0)), Some(&Data::String("=HYPERLINK(\"http://x\")".into())));
+        assert!(matches!(rg.get_value((1, 2)), Some(Data::DateTime(_))));
+        assert!(wb.worksheet_formula("Sales").unwrap().used_cells().any(|(_, _, f)| f == "SUM(B2:B4)"));
+        let names: Vec<String> = zip::ZipArchive::new(std::fs::File::open(dir.join("out.xlsx")).unwrap()).unwrap().file_names().map(|s| s.to_string()).collect();
+        assert!(names.iter().any(|n| n.contains("charts/chart1.xml")));
+        // old one-sheet form still works; a dangerous formula is refused
+        assert!(create_xlsx(&ws, "old.xlsx", &json!({"sheet_name": "S", "headers": ["a"], "rows": [[1]]})).is_ok());
+        let e = create_xlsx(&ws, "bad.xlsx", &json!({"rows": [[{"formula": "WEBSERVICE(\"http://evil\")"}]]})).unwrap_err();
+        assert!(e.contains("web address") || e.contains("WEBSERVICE"), "{}", e);
+        assert!(create_xlsx(&ws, "../x.xlsx", &args).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
