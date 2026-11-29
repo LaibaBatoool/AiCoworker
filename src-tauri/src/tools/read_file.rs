@@ -87,6 +87,8 @@ pub fn read_file(workspace: &Workspace, relative_path: &str) -> Result<String, S
 
             Ok(text)
         }
+        "pptx" => super::pptx_engine::pptx_plain_text(&resolved_path),
+        "ppt" | "pptm" => Err("Only .pptx PowerPoint files can be read (save old .ppt as .pptx; .pptm macros are not opened)".to_string()),
         "png" | "jpg" | "jpeg" | "bmp" | "tiff" | "tif" | "webp" | "gif" => {
             // same cleaned-up OCR as read_image_text (upright, greyscale, enlarged, contrast)
             let (text, confidence) = crate::tools::images::ocr_file(&resolved_path, "eng")?;

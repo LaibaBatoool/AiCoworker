@@ -41,9 +41,10 @@ pub fn enabled() -> bool {
 const GROUPS: &[(&str, &str, &[&str])] = &[
         // Only words that clearly name a format. Finding 23: benchmark S1 says 'containing the
     // WORD "hello"' and the old list ("word", "table", "report", ...) loaded all office tools.
-    ("office", "Word/Excel/PDF documents and spreadsheets", &[
+    ("office", "Word/Excel/PowerPoint/PDF documents, spreadsheets and slide decks", &[
         "docx", "xlsx", "xls", "csv", "pdf", "pdfs", "excel", "spreadsheet", "spreadsheets",
         "word document", "word file", "word doc", "ms word", "microsoft word", "powerpoint",
+        "pptx", "slides", "slide deck", "presentation", "presentations",
     ]),
     ("web", "fetch public web pages", &["http", "www", "url", "website", "web", "webpage", "link", "online", "internet", "fetch", "download", ".com", ".org"]),
     ("archive", "zip archives", &["zip", "archive", "compress", "unzip", "extract", "tar", "7z"]),
@@ -71,7 +72,7 @@ pub fn group_of(tool: &str) -> &'static str {
         return "connections";
     }
     match tool {
-        "create_docx" | "read_docx" | "edit_docx" | "create_xlsx" | "edit_xlsx" | "read_spreadsheet" | "convert_to_pdf" | "merge_pdfs" | "extract_pdf_pages" => "office",
+        "create_docx" | "read_docx" | "edit_docx" | "create_xlsx" | "edit_xlsx" | "read_pptx" | "edit_pptx" | "create_pptx" | "read_spreadsheet" | "convert_to_pdf" | "merge_pdfs" | "extract_pdf_pages" => "office",
         "fetch_url" => "web",
         "extract_archive" | "create_archive" => "archive",
         "git_diff" | "git_status" | "git_log" | "git_commit" | "list_snapshots" | "restore_snapshot" => "git",
@@ -252,6 +253,7 @@ mod tests {
     #[test]
     fn grouping() {
         assert_eq!(group_of("create_xlsx"), "office");
+        assert_eq!(group_of("edit_pptx"), "office");
         assert_eq!(group_of("mcp__x__y"), "connections");
         assert_eq!(group_of("brand_new_tool"), "core", "unknown tools are never hidden");
     }

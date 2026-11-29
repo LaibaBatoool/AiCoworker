@@ -121,6 +121,15 @@ function describe(name: string, a: any): string {
       return `Editing spreadsheet ${p} (${n} change${n === 1 ? "" : "s"})`;
     }
     case "read_spreadsheet": return `Reading spreadsheet ${p}`;
+    case "create_pptx": {
+      const n = Array.isArray(a?.slides) ? a.slides.length : 0;
+      return `Building slide deck ${p} (${n} slide${n === 1 ? "" : "s"})`;
+    }
+    case "read_pptx": return `Reading slide deck ${p}`;
+    case "edit_pptx": {
+      const n = Array.isArray(a?.operations) ? a.operations.length : 0;
+      return `Editing slide deck ${p} (${n} change${n === 1 ? "" : "s"})`;
+    }
     case "list_directory": return `Looking inside ${p}`;
     case "search_files": return `Searching for ${a?.name_pattern || a?.content_pattern || "files"}`;
     case "get_file_metadata": return `Checking ${p}`;
@@ -167,7 +176,7 @@ function icon(name: string): string {
        if (notesTool(name)) return notesIcon(notesTool(name)!);
        if (name.startsWith("mcp__")) return "🔌";
   const m: Record<string, string> = {
-    write_file: "✍️", edit_file: "🩹", read_file: "📖", create_docx: "📝", read_docx: "📘", edit_docx: "✏️", create_xlsx: "📊", edit_xlsx: "🧮",
+    write_file: "✍️", edit_file: "🩹", read_file: "📖", create_docx: "📝", read_docx: "📘", edit_docx: "✏️", create_xlsx: "📊", edit_xlsx: "🧮", create_pptx: "📽️", read_pptx: "📽️", edit_pptx: "🎞️",
     read_spreadsheet: "📊", list_directory: "📂", search_files: "🔎", get_file_metadata: "ℹ️",
     create_directory: "📁", delete_file: "🗑️", move_rename: "↪️", execute_command: "⌨️",
     fetch_url: "🌐", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
@@ -336,6 +345,110 @@ function XlsxOp({ o, i }: { o: any; i: number }) {
     default:
       return <li className="lr-block lr-op" style={delay}><span className="lr-op-tag">{String(o?.op ?? "?")}</span>{JSON.stringify(o).slice(0, 120)}</li>;
   }
+}
+
+// ---------------- PowerPoint
+
+const DECK_THEMES: Record<string, [string, string, string]> = {
+  // background, text, accent (same colours as pptx_engine.rs)
+  light: ["#FFFFFF", "#1F2937", "#2563EB"], violet: ["#15112B", "#E9E5FF", "#8B5CF6"], ocean: ["#0B2545", "#E6F1FF", "#13C4A3"],
+  sunset: ["#FFF7ED", "#431407", "#EA580C"], forest: ["#F0FDF4", "#14532D", "#16A34A"],
+};
+
+function slideKind(s: any): string {
+  if (typeof s?.layout === "string") return s.layout;
+  if (s?.image) return "image";
+  if (s?.table) return "table";
+  if (s?.chart) return "chart";
+  if (s?.left || s?.right) return "two_content";
+  if (s?.bullets || s?.text) return "content";
+  return "title";
+}
+
+// one slide drawn small, from the same spec the backend gets
+function MiniSlide({ s, theme, i }: { s: any; theme: string; i: number }) {
+  const [bg, fg, acc] = DECK_THEMES[theme] ?? DECK_THEMES.light;
+  const kind = slideKind(s);
+  const lines = (v: any) => (Array.isArray(v) ? v : typeof v === "string" ? v.split("\n") : []).slice(0, 5).map(itemText);
+  const center = kind === "title" || kind === "title_slide" || kind === "cover";
+  let body: React.ReactNode = null;
+  if (kind === "two_content" || kind === "two_columns" || kind === "comparison") {
+    body = <div className="lr-ms-cols">{[s.left, s.right].map((c, k) => <ul key={k}>{lines(c).map(([t, l], j) => <li key={j} style={{ marginLeft: l * 6 }}><InlineMd text={t} /></li>)}</ul>)}</div>;
+  } else if (kind === "table") {
+    const rows = [s.table?.headers ?? [], ...(s.table?.rows ?? [])].slice(0, 5);
+    body = <table className="lr-ms-table"><tbody>{rows.map((r: any[], k: number) => <tr key={k} style={k === 0 ? { background: acc, color: "#fff" } : undefined}>{(r ?? []).slice(0, 4).map((c, j) => <td key={j}>{String(c ?? "")}</td>)}</tr>)}</tbody></table>;
+  } else if (kind === "chart") {
+    const vals: number[] = (s.chart?.values ?? []).map(Number).filter((x: number) => isFinite(x));
+    const max = Math.max(1, ...vals);
+    body = <div className="lr-ms-chart">{vals.slice(0, 8).map((v, k) => <div key={k} style={{ height: `${(v / max) * 100}%`, background: acc, opacity: 1 - k * 0.08 }} />)}</div>;
+  } else if (kind === "image" || kind === "picture") {
+    body = <div className="lr-ms-img" style={{ borderColor: acc }}>🖼 {shortName(String(s.image?.path ?? s.image ?? ""))}</div>;
+  } else if (!center && kind !== "section" && kind !== "section_header") {
+    body = <ul>{lines(s.bullets ?? s.text).map(([t, l], j) => <li key={j} style={{ marginLeft: l * 6 }}><InlineMd text={t} /></li>)}</ul>;
+  }
+  const sub = center || kind === "section" || kind === "section_header" ? String(s.subtitle ?? "") : "";
+  return (
+    <div className={`lr-ms${center ? " center" : ""}`} style={{ background: bg, color: fg, animationDelay: `${Math.min(i, 20) * 180}ms` }}>
+      <div className="lr-ms-num">{i + 1}</div>
+      <div className="lr-ms-title"><InlineMd text={String(s.title ?? "")} /></div>
+      {!center && <div className="lr-ms-bar" style={{ background: acc }} />}
+      {sub && <div className="lr-ms-sub" style={{ color: acc }}>{sub.split("\n")[0]}</div>}
+      {body}
+      {s.notes && <div className="lr-ms-notes" title={String(s.notes)}>🗒</div>}
+    </div>
+  );
+}
+
+function DeckStage({ args }: { args: any }) {
+  const slides: any[] = Array.isArray(args?.slides) ? args.slides.slice(0, 24) : [];
+  const theme = String(args?.theme ?? "light").toLowerCase();
+  return (
+    <div className="lr-read lr-deck">
+      <div className="lr-read-title">📽️ {shortName(args?.relative_path ?? "deck.pptx")} <span className="lr-muted">— {slides.length} slide{slides.length === 1 ? "" : "s"}, {theme} theme</span></div>
+      <div className="lr-deck-grid">{slides.map((s, i) => <MiniSlide key={i} s={s} theme={theme} i={i} />)}</div>
+    </div>
+  );
+}
+
+function PptxOp({ o, i }: { o: any; i: number }) {
+  const delay = { animationDelay: `${Math.min(i, 30) * 140}ms` };
+  const where = o?.slide ? `slide ${o.slide}${o.shape ? ` · ${o.shape}` : ""}: ` : "";
+  const li = (tag: string, cls: string, body: React.ReactNode) => <li className="lr-block lr-op" style={delay}><span className={`lr-op-tag ${cls}`}>{tag}</span>{body}</li>;
+  switch (o?.op) {
+    case "replace_text": return li("replace", "", <>{where}“{String(o.find ?? "")}” → “{String(o.replace ?? "")}”</>);
+    case "set_text": return li("text", "", <>{where}{(Array.isArray(o.bullets) ? o.bullets : [o.text]).slice(0, 4).map((x: any) => itemText(x)[0]).join(" · ")}</>);
+    case "format_text": return li("format", "fmt", <>{where}{o.text ? `“${o.text}” ` : ""}{fmtWords(o)}{o.color && <span className="lr-swatch" style={{ background: runStyle({ color: o.color }).color }} />}</>);
+    case "add_slide": return li("new slide", "add", <>{o.after ? `after ${o.after}: ` : ""}{slideKind(o)} “{String(o.title ?? "")}”</>);
+    case "duplicate_slide": return li("duplicate", "add", <>slide {o.slide}</>);
+    case "delete_slide": return li("delete", "del", <>slide {o.slide}</>);
+    case "move_slide": return li("move", "", <>slide {o.slide} → position {o.to}</>);
+    case "set_notes": return li("notes", "", <>{where}{String(o.text ?? "").slice(0, 100)}</>);
+    case "add_image": return li("picture", "add", <>{where}{shortName(String(o.path ?? ""))} ({String(o.position ?? "center")})</>);
+    default: return li(String(o?.op ?? "?"), "", JSON.stringify(o).slice(0, 120));
+  }
+}
+
+function PptxEditStage({ card }: { card: Card }) {
+  const ops: any[] = Array.isArray(card.args?.operations) ? card.args.operations.slice(0, 40) : [];
+  let done: string[] = [];
+  if (card.status === "ok") {
+    const m = card.preview.match(/"changes":\s*(\[[^\]]*\])/);
+    try { if (m) done = JSON.parse(m[1]); } catch { /* clipped preview */ }
+  }
+  return (
+    <div className="lr-read lr-docedit">
+      <div className="lr-read-title">🎞️ {shortName(card.args?.relative_path ?? "deck.pptx")} <span className="lr-muted">— theme, pictures and animations are kept</span></div>
+      <ol className="lr-ops">{ops.map((o, i) => <PptxOp key={i} o={o} i={i} />)}</ol>
+      {card.status === "waiting" && <div className="lr-amber">⏸ waiting for your approval</div>}
+      {card.status === "error" && <div className="lr-card-err">{card.preview.slice(0, 300)}</div>}
+      {card.status === "ok" && (
+        <>
+          <div className="lr-sub">Saved ✓ (a snapshot was taken first)</div>
+          {done.length > 0 && <ul className="lr-doc-done">{done.map((d, i) => <li key={i}>✓ {d}</li>)}</ul>}
+        </>
+      )}
+    </div>
+  );
 }
 
 // edit_xlsx: planned changes, then what the backend confirms
@@ -633,6 +746,8 @@ function Stage({ card, root }: { card: Card; root: string }) {
     case "edit_file": return <DiffStage key={card.id} path={a.relative_path ?? ""} oldText={String(a.old_text ?? "")} newText={String(a.new_text ?? "")} />;
     case "create_xlsx": return <SheetStage key={card.id} args={a} />;
     case "edit_xlsx": return <XlsxEditStage key={card.id} card={card} />;
+    case "create_pptx": return <DeckStage key={card.id} args={a} />;
+    case "edit_pptx": return <PptxEditStage key={card.id} card={card} />;
     case "create_docx": return <DocStage key={card.id} args={a} />;
     case "edit_docx": return <DocEditStage key={card.id} card={card} />;
     case "execute_command": return <TerminalStage key={card.id} command={String(a.command ?? "")} card={card} />;

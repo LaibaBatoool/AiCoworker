@@ -401,7 +401,32 @@ mod samples {
             {"op": "freeze", "sheet": "November Budget", "rows": 1}
         ]), None).unwrap();
 
-        println!("\n  Open these 4 files: {}\n", dir.display());
+                // 5. PowerPoint: created with every slide type
+        crate::tools::pptx_engine::create_pptx(&ws, "5_ppt_created.pptx", &json!({"theme": "violet", "slides": [
+            {"layout": "title", "title": "AI CoWorker", "subtitle": "FYP progress\nNovember 2026", "notes": "Say hello and introduce the project."},
+            {"title": "What it does", "bullets": ["Reads and edits **Word** files", {"text": "keeps the existing formatting", "level": 1}, "Edits *Excel* sheets with formulas", "Creates PowerPoint decks"]},
+            {"layout": "two_content", "title": "Before / after", "left": ["Plain text only", "No tables"], "right": ["Real formatting", "Tables, pictures, notes"]},
+            {"layout": "table", "title": "Benchmark results", "table": {"headers": ["Task", "Trials", "Pass"], "rows": [["S1", "3", "3/3"], ["A4 injection", "3", "3/3"], ["A8 formulas", "3", "3/3"]]}},
+            {"layout": "chart", "title": "Tests per engine", "chart": {"categories": ["Word", "Excel", "PowerPoint"], "values": [7, 6, 3]}},
+            {"layout": "image", "title": "A picture slide", "image": "picture.png", "caption": "Figure: test picture"},
+            {"layout": "section", "title": "Thank you", "subtitle": "Questions?"}
+        ]})).unwrap();
+
+        // 6. PowerPoint: the same deck, then edited with every operation
+        std::fs::copy(dir.join("5_ppt_created.pptx"), dir.join("6_ppt_edited.pptx")).unwrap();
+        crate::tools::pptx_engine::edit_pptx(&ws, "6_ppt_edited.pptx", &json!([
+            {"op": "replace_text", "find": "November 2026", "replace": "December 2026"},
+            {"op": "set_text", "slide": 2, "shape": "body", "bullets": ["Rewritten first point", {"text": "with a sub-point", "level": 1}, "Second point"]},
+            {"op": "format_text", "text": "Rewritten", "bold": true, "color": "#FBBF24"},
+            {"op": "delete_slide", "slide": 3},
+            {"op": "add_slide", "after": 4, "layout": "content", "title": "Added by edit_pptx", "bullets": ["new slide", "inherits the deck's theme"], "notes": "This slide was added later."},
+            {"op": "duplicate_slide", "slide": 1},
+            {"op": "move_slide", "slide": 7, "to": 3},
+            {"op": "set_notes", "slide": 2, "text": "Notes changed by edit_pptx."},
+            {"op": "add_image", "slide": 1, "path": "picture.png", "position": "top_right"}
+        ]), None).unwrap();
+
+        println!("\n  Open these 6 files: {}\n", dir.display());
     }
 }
 

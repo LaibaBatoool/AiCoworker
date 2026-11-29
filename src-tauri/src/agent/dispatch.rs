@@ -91,11 +91,7 @@ pub fn dispatch_tool_call(
         "create_xlsx" => crate::create_xlsx_tool(
             ws,
             get_str(args, "relative_path")?,
-            serde_json::json!({
-                "sheet_name": get_opt_str(args, "sheet_name"),
-                "headers": args.get("headers").cloned().unwrap_or_else(|| Value::Array(vec![])),
-                "rows": args.get("rows").cloned().unwrap_or_else(|| Value::Array(vec![])),
-            }),
+            args.clone(), // the whole object: sheets, formulas, number_formats, charts, ...
             confirmed,
         )
         .and_then(to_value),
@@ -106,6 +102,22 @@ pub fn dispatch_tool_call(
             get_opt_str(args, "fingerprint"),
             confirmed,
         ),
+        "read_pptx" => crate::read_pptx_tool(
+            ws,
+            get_str(args, "relative_path")?,
+            args.get("start_slide").and_then(|v| v.as_u64()).map(|n| n as usize),
+            args.get("max_slides").and_then(|v| v.as_u64()).map(|n| n as usize),
+        ),
+        "edit_pptx" => crate::edit_pptx_tool(
+            ws,
+            get_str(args, "relative_path")?,
+            args.get("operations").cloned().unwrap_or(serde_json::Value::Null),
+            get_opt_str(args, "fingerprint"),
+            confirmed,
+        ),
+        "create_pptx" => crate::create_pptx_tool(
+            ws, get_str(args, "relative_path")?, args.clone(), 
+            confirmed),
         "extract_archive" => crate::extract_archive_tool(
             ws,
             get_str(args, "archive_relative_path")?,

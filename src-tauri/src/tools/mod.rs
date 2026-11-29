@@ -28,3 +28,4 @@ pub mod open_file;
 pub mod desktop;
 pub mod images;
 pub mod vision;
+pub mod pptx_engine;

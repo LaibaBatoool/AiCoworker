@@ -276,6 +276,72 @@ fn create_xlsx_tool(
     result
 }
 
+/// Safe: reads a .pptx as numbered slides and shapes for edit_pptx.
+#[tauri::command]
+fn read_pptx_tool(
+    workspace_root: String,
+    relative_path: String,
+    start_slide: Option<usize>,
+    max_slides: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    tools::pptx_engine::read_pptx(&ws, &relative_path, start_slide, max_slides)
+}
+
+/// Mutating: edits a .pptx in place (snapshot first, so it can be undone).
+#[tauri::command]
+fn edit_pptx_tool(
+    workspace_root: String,
+    relative_path: String,
+    operations: serde_json::Value,
+    fingerprint: Option<String>,
+    confirmed: bool,
+) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let n = operations.as_array().map(|a| a.len()).unwrap_or(0);
+    let action = format!("edit_pptx: {} ({} operations)", relative_path, n);
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    snapshot_before(&ws, &action);
+
+    let result = tools::pptx_engine::edit_pptx(&ws, &relative_path, &operations, fingerprint.as_deref());
+    log_action(
+        &ws,
+        &PermissionTier::Mutating,
+        &action,
+        result.is_ok(),
+        &match &result {
+            Ok(v) => v["changes"].as_array().map(|c| c.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")).unwrap_or_default(),
+            Err(e) => e.clone(),
+        },
+    );
+    result
+}
+
+/// Mutating: creates a new themed .pptx (overwrites; snapshot first).
+#[tauri::command]
+fn create_pptx_tool(
+    workspace_root: String,
+    relative_path: String,
+    args: serde_json::Value,
+    confirmed: bool,
+) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let n = args.get("slides").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    let action = format!("create_pptx: {} ({} slides)", relative_path, n);
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    snapshot_before(&ws, &action);
+
+    let result = tools::pptx_engine::create_pptx(&ws, &relative_path, &args);
+    log_action(
+        &ws,
+        &PermissionTier::Mutating,
+        &action,
+        result.is_ok(),
+        &match &result { Ok(_) => "Ok".to_string(), Err(e) => e.clone() },
+    );
+    result
+}
+
 /// Mutating: edits an existing .xlsx in place (snapshot first, so it can be undone).
 #[tauri::command]
 fn edit_xlsx_tool(
@@ -1192,6 +1258,9 @@ pub fn run() {
             edit_docx_tool,
             create_xlsx_tool,
             edit_xlsx_tool,
+            read_pptx_tool,
+            edit_pptx_tool,
+            create_pptx_tool,
             extract_archive_tool,
             create_archive_tool,
             merge_pdfs_tool,

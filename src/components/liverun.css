@@ -334,3 +334,28 @@
 .lr-checklist li.skipped { color: var(--lr-muted, #8f89b3); }
 .lr-checklist li.skipped .lr-check { border-color: #f59e0b; color: #f59e0b; }
 .lr-skip-why { color: #fcd34d; font-size: 0.9em; }
+
+
+/* ---------- PowerPoint: create_pptx mini slides ---------- */
+.lr-deck-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 8px; }
+.lr-ms {
+  position: relative; aspect-ratio: 16 / 9; border-radius: 6px; padding: 8px 10px; overflow: hidden;
+  font-size: 7px; line-height: 1.35; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.08);
+  opacity: 0; animation: lr-ms-in 0.45s ease forwards;
+}
+@keyframes lr-ms-in { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: none; } }
+.lr-ms.center { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; }
+.lr-ms-num { position: absolute; right: 6px; bottom: 4px; font-size: 7px; opacity: 0.5; }
+.lr-ms-title { font-size: 10px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lr-ms.center .lr-ms-title { font-size: 12px; white-space: normal; }
+.lr-ms-bar { width: 22px; height: 2px; margin: 3px 0 4px; border-radius: 1px; }
+.lr-ms-sub { font-size: 8px; margin-top: 3px; }
+.lr-ms ul { margin: 0; padding-left: 2px; list-style: disc inside; }
+.lr-ms li { display: list-item; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lr-ms-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.lr-ms-table { color: inherit; width: 100%; border-collapse: collapse; font-size: 6px; }
+.lr-ms-table td { color: inherit; opacity: 1; border: 1px solid rgba(128, 128, 128, 0.35); padding: 1px 2px; white-space: nowrap; overflow: hidden; max-width: 40px; }
+.lr-ms-chart { display: flex; align-items: flex-end; gap: 6%; height: 55%; padding: 0 6%; border-bottom: 1px solid currentColor; }
+.lr-ms-chart div { flex: 1; border-radius: 1px 1px 0 0; min-height: 1px; }
+.lr-ms-img { border: 1px dashed; border-radius: 3px; height: 55%; display: flex; align-items: center; justify-content: center; opacity: 0.8; }
+.lr-ms-notes { position: absolute; left: 6px; bottom: 3px; font-size: 8px; opacity: 0.7; }
