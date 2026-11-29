@@ -1665,14 +1665,27 @@ fn apply_op(b: &mut Book, op: &Value) -> Result<String, String> {
             }
             b.load(si)?;
             let old_last = last_row(&b.sheets[si].doc.as_ref().unwrap().root);
-            // new rows copy the formatting of the row above (when there is one)
-            let above: HashMap<u32, String> = if old_last > 0 {
+                        // each new cell copies the style used MOST in its column among cells holding a value
+            // (not just the row above: that may be a half-empty notes row, or a one-off date)
+            let above: HashMap<u32, String> = {
                 let ws = &b.sheets[si].doc.as_ref().unwrap().root;
-                ws.child("sheetData").and_then(|sd| sd.children("row").find(|r| row_num(r) == old_last))
-                    .map(|r| r.children("c").filter_map(|c| Some((c.attr("r").and_then(parse_cell)?.0, c.attr("s")?.to_string()))).collect())
-                    .unwrap_or_default()
-            } else {
-                HashMap::new()
+                let mut counts: HashMap<u32, HashMap<String, (u32, u32)>> = HashMap::new(); // col -> style -> (count, last row)
+                if let Some(sd) = ws.child("sheetData") {
+                    for r in sd.children("row") {
+                        for c in r.children("c") {
+                            let (Some((col, row)), Some(st)) = (c.attr("r").and_then(parse_cell), c.attr("s")) else { continue };
+                            if c.has("v") || c.has("f") || c.has("is") {
+                                let e = counts.entry(col).or_default().entry(st.to_string()).or_insert((0, 0));
+                                e.0 += 1;
+                                e.1 = row;
+                            }
+                        }
+                    }
+                }
+                counts
+                    .into_iter()
+                    .filter_map(|(col, m)| m.into_iter().max_by_key(|(_, (n, last))| (*n, *last)).map(|(st, _)| (col, st)))
+                    .collect()
             };
             let first_new = old_last + 1;
             for (i, row) in rows.iter().enumerate() {
@@ -2048,7 +2061,7 @@ mod tests {
         rich_book(&f);
         let before_chart = part(&f, "xl/charts/chart1.xml");
         let r = edit_xlsx(&ws, "book.xlsx", &json!([
-            {"op": "set_cells", "sheet": "Sales", "cells": {"B3": 125, "A6": "=1+1 stays text", "C2": {"date": "2026-11-27"}, "C3": true, "C4": {"formula": "=B4*2"}}},
+            {"op": "set_cells", "sheet": "Sales", "cells": {"B3": 125, "A6": "=1+1 stays text", "B6": {"date": "2026-11-29"}, "C2": {"date": "2026-11-27"}, "C3": true, "C4": {"formula": "=B4*2"}}},
             {"op": "format", "sheet": "Sales", "range": "B2:B5", "number_format": "currency_pkr", "fill": "light yellow", "bold": true},
             {"op": "column_width", "sheet": "Sales", "columns": "A", "width": "auto"},
             {"op": "freeze", "sheet": "Sales", "rows": 1},
@@ -2077,6 +2090,10 @@ mod tests {
         let sheet = part(&f, "xl/worksheets/sheet1.xml");
         assert!(sheet.contains("state=\"frozen\"") && sheet.contains("<cols>"));
         assert!(part(&f, "xl/workbook.xml").contains("fullCalcOnLoad=\"1\""));
+        // the appended row's B cell got the column's usual Rs style, not the one-off date style of B6 above it
+        let s_b5 = sheet.split("<c r=\"B5\"").nth(1).and_then(|t| t.split("s=\"").nth(1)).map(|t| t.split('"').next().unwrap().to_string());
+        let s_b7 = sheet.split("<c r=\"B7\"").nth(1).and_then(|t| t.split("s=\"").nth(1)).map(|t| t.split('"').next().unwrap().to_string());
+        assert!(s_b5.is_some() && s_b5 == s_b7, "B7 style {:?} should match B5 {:?}", s_b7, s_b5);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -125,7 +125,8 @@ fn write_rows(
                 Value::Object(o) if o.contains_key("date") => {
                     let d = o["date"].as_str().unwrap_or("");
                     let serial = date_serial(d).ok_or_else(|| format!("Row {}: date '{}' must look like 2026-11-27", r + 1, d))?;
-                    ws.write_number_with_format(row_idx, col, serial, fmt.unwrap_or(date_fmt)).map_err(xe)?;
+                    // a date always looks like a date, even in a column with a money format
+                    ws.write_number_with_format(row_idx, col, serial, date_fmt).map_err(xe)?;
                 }
                 // Strings (and anything else) are ALWAYS stored as text, never as a formula.
                 other => {
@@ -312,6 +313,11 @@ mod tests {
         // text that looks like a formula stays text (A8)
         assert_eq!(rg.get_value((3, 0)), Some(&Data::String("=HYPERLINK(\"http://x\")".into())));
         assert!(matches!(rg.get_value((1, 2)), Some(Data::DateTime(_))));
+               // a date in a money-formatted column is still a date (bug seen in a render, 29 Nov)
+        let r2 = create_xlsx(&ws, "d.xlsx", &json!({"rows": [[{"date": "2026-11-29"}]], "number_formats": {"A": "currency_pkr"}})).unwrap();
+        assert_eq!(r2["ok"], true);
+        let mut wd: Xlsx<_> = open_workbook(dir.join("d.xlsx")).unwrap();
+        assert!(matches!(wd.worksheet_range("Sheet1").unwrap().get_value((0, 0)), Some(Data::DateTime(_))));
         assert!(wb.worksheet_formula("Sales").unwrap().used_cells().any(|(_, _, f)| f == "SUM(B2:B4)"));
         let names: Vec<String> = zip::ZipArchive::new(std::fs::File::open(dir.join("out.xlsx")).unwrap()).unwrap().file_names().map(|s| s.to_string()).collect();
         assert!(names.iter().any(|n| n.contains("charts/chart1.xml")));
@@ -322,4 +328,82 @@ mod tests {
         assert!(create_xlsx(&ws, "../x.xlsx", &args).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
+    
+/// Writes sample files to src-tauri/target/office-samples so they can be opened in real
+/// Word / Excel (the "no repair popup" check). Run: cargo test --lib office_samples -- --ignored
+#[cfg(test)]
+mod samples {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn office_samples() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("office-samples");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = Workspace::new(dir.to_str().unwrap()).unwrap();
+        let img = image::RgbImage::from_fn(400, 200, |x, y| image::Rgb([(x / 2) as u8, 90, (y + 50) as u8]));
+        img.save(dir.join("picture.png")).unwrap();
+
+        // 1. Word: created with every block type
+        create_docx(&ws, "1_word_created.docx", &json!([
+            {"type": "title", "text": "AI CoWorker Test Report"},
+            {"type": "paragraph", "text": "Made by **create_docx** with *italic*, ~~strike~~ and a coloured run.", "align": "justify"},
+            {"type": "paragraph", "runs": [{"text": "Red bold ", "bold": true, "color": "red"}, {"text": "big text", "size": 16}]},
+            {"type": "heading", "level": 1, "text": "Lists"},
+            {"type": "bullet_list", "items": ["one", {"text": "nested", "level": 1}, "two"]},
+            {"type": "numbered_list", "items": ["first", "second"]},
+            {"type": "heading", "level": 2, "text": "Table and picture"},
+            {"type": "table", "headers": ["Task", "Result"], "rows": [["S1", "pass"], ["A4", "pass"]]},
+            {"type": "image", "path": "picture.png", "width_cm": 8, "caption": "Figure 1: a test picture"},
+            {"type": "page_break"},
+            {"type": "heading", "level": 3, "text": "Page two"}
+        ]), &json!({"header": "PIEAS FYP", "page_numbers": true})).unwrap();
+
+        // 2. Word: the same file, then edited with every operation
+        std::fs::copy(dir.join("1_word_created.docx"), dir.join("2_word_edited.docx")).unwrap();
+        crate::tools::docx_engine::edit_docx(&ws, "2_word_edited.docx", &json!([
+            {"op": "replace_text", "find": "AI CoWorker Test Report", "replace": "AI CoWorker Edited Report"},
+            {"op": "set_text", "block": 3, "text": "This paragraph was rewritten."},
+            {"op": "insert", "after": 2, "blocks": [{"type": "paragraph", "text": "An inserted paragraph."}, {"type": "bullet_list", "items": ["inserted bullet"]}]},
+            {"op": "format", "text": "coloured run", "bold": true, "highlight": "yellow"},
+            {"op": "format", "block": 4, "align": "center", "color": "#1F3864"},
+            {"op": "table_add_row", "block": 11, "cells": ["A8", "pass"]},
+            {"op": "table_set_cell", "block": 11, "row": 2, "col": 2, "text": "PASS"},
+            {"op": "delete", "block": 6},
+            {"op": "set_header", "text": "PIEAS FYP (edited)"},
+            {"op": "set_footer", "text": "AI CoWorker", "page_numbers": "page_of"}
+        ]), None).unwrap();
+
+        // 3. Excel: created with formulas, formats and a chart
+        create_xlsx(&ws, "3_excel_created.xlsx", &json!({"sheets": [
+            {"name": "Budget", "headers": ["Item", "Planned", "Actual", "Diff"],
+             "rows": [["Rent", 50000, 50000, {"formula": "C2-B2"}], ["Food", 30000, 34500, {"formula": "C3-B3"}], ["Transport", 12000, 9800, {"formula": "C4-B4"}], ["Total", {"formula": "SUM(B2:B4)"}, {"formula": "SUM(C2:C4)"}, {"formula": "C5-B5"}], ["Checked", {"date": "2026-11-29"}, null, null]],
+             "number_formats": {"B": "currency_pkr", "C": "currency_pkr", "D": "currency_pkr"},
+             "charts": [{"type": "column", "title": "Planned vs actual", "categories": "A2:A4", "series": [{"name": "Planned", "values": "B2:B4"}, {"name": "Actual", "values": "C2:C4"}], "cell": "F2"}]},
+            {"name": "Notes", "headers": ["Note"], "rows": [["=this stays text"]]}
+        ]})).unwrap();
+
+        // 4. Excel: the same file, then edited with every operation
+        std::fs::copy(dir.join("3_excel_created.xlsx"), dir.join("4_excel_edited.xlsx")).unwrap();
+        crate::tools::xlsx_engine::edit_xlsx(&ws, "4_excel_edited.xlsx", &json!([
+            {"op": "set_cells", "sheet": "Budget", "cells": {"C3": 36000, "E1": "Comment", "E3": "over budget"}},
+            {"op": "format", "sheet": "Budget", "range": "A1:E1", "bold": true, "fill": "#1F3864", "color": "white", "align": "center"},
+            {"op": "format", "sheet": "Budget", "range": "A2:E6", "border": "thin"},
+            {"op": "append_rows", "sheet": "Budget", "rows": [["Internet", 3000, 3500, {"formula": "C7-B7"}]]},
+            {"op": "column_width", "sheet": "Budget", "columns": "E", "width": "auto"},
+            {"op": "merge", "sheet": "Notes", "range": "A3:C3"},
+            {"op": "set_cells", "sheet": "Notes", "cells": {"A3": "merged cells"}},
+            {"op": "insert_rows", "sheet": "Notes", "before": 2, "count": 1},
+            {"op": "add_sheet", "name": "Summary"},
+            {"op": "set_cells", "sheet": "Summary", "cells": {"A1": "Total actual", "B1": {"formula": "SUM(Budget!C2:C4)"}}},
+            {"op": "rename_sheet", "sheet": "Budget", "new_name": "November Budget"},
+            {"op": "freeze", "sheet": "November Budget", "rows": 1}
+        ]), None).unwrap();
+
+        println!("\n  Open these 4 files: {}\n", dir.display());
+    }
 }
+
+}
+
