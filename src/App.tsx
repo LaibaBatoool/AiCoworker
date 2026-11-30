@@ -519,7 +519,6 @@ function App() {
       setAgentFinalAnswer(result.answer);
       setAgentStatus("Done.");
       setAgentRunning(false);
-      finishRun("error", String(err));
       return;
     }
 
@@ -558,6 +557,7 @@ function App() {
     } catch (err) {
       setAgentStatus(`Error: ${err}`);
       setAgentRunning(false);
+      finishRun("error", String(err));
     }
   }
 
@@ -630,8 +630,8 @@ function App() {
             <HistoryView
               workspaceRoot={workspaceRoot}
               running={agentRunning}
-              onReplay={(file) => setReplayRequest(file)}
-              onUseGoal={(goal) => { setAgentGoal(goal); setActiveView("cowork"); }}
+              onReplay={(file: string) => setReplayRequest(file)}
+              onUseGoal={(goal: string) => { setAgentGoal(goal); setActiveView("cowork"); }}
             />
           ) : (
             <div className="debug-view">
