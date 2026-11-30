@@ -1740,8 +1740,26 @@ fn apply_op(b: &mut Book, op: &Value) -> Result<String, String> {
             }
             let s = if name == "insert_rows" { Shift::Insert { at, n } } else { Shift::Delete { from: at, n } };
             move_rows(b, si, s)?;
+            // like Excel ("Format Same As Above"): new rows take the cell formats of the row above
+            let mut copied = false;
+            if name == "insert_rows" && at > 1 {
+                let ws = b.ws(si)?;
+                let styles: Vec<(u32, String)> = ws.child("sheetData")
+                    .and_then(|sd| sd.children("row").find(|r| r.attr("r").and_then(|x| x.parse::<u32>().ok()) == Some(at - 1)))
+                    .map(|r| r.children("c").filter_map(|c| Some((parse_cell(c.attr("r")?)?.0, c.attr("s")?.to_string()))).filter(|(_, s)| s != "0").collect())
+                    .unwrap_or_default();
+                for r in at..at + n {
+                    for (col, st) in &styles {
+                        cell_mut(ws, *col, r).set_attr("s", st);
+                        copied = true;
+                    }
+                }
+            }
             Ok(if name == "insert_rows" {
-                format!("{}: inserted {} empty row(s) before row {} (formulas, merges and ranges moved)", b.sheets[si].name, n, at)
+                format!(
+                    "{}: inserted {} empty row(s) before row {} (formulas, merges and ranges moved{}). A SUM that ended just above row {} does NOT include the new row(s): check totals",
+                    b.sheets[si].name, n, at, if copied { "; formats copied from the row above" } else { "" }, at
+                )
             } else {
                 format!("{}: deleted rows {}-{} (formulas pointing at them now show #REF!)", b.sheets[si].name, at, at + n - 1)
             })
@@ -2094,6 +2112,26 @@ mod tests {
         let s_b5 = sheet.split("<c r=\"B5\"").nth(1).and_then(|t| t.split("s=\"").nth(1)).map(|t| t.split('"').next().unwrap().to_string());
         let s_b7 = sheet.split("<c r=\"B7\"").nth(1).and_then(|t| t.split("s=\"").nth(1)).map(|t| t.split('"').next().unwrap().to_string());
         assert!(s_b5.is_some() && s_b5 == s_b7, "B7 style {:?} should match B5 {:?}", s_b7, s_b5);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+        fn xlsx_insert_rows_copies_formats_from_row_above() {
+        let (ws, dir) = tmp_ws("insfmt");
+        crate::tools::office_docs::create_xlsx(&ws, "budget.xlsx", &json!({
+            "headers": ["Item", "Cost"], "rows": [["Rent", 50000], ["Food", 20000], ["Total", {"formula": "SUM(B2:B3)"}]],
+            "number_formats": {"B": "currency_pkr"}
+        })).unwrap();
+        let f = dir.join("budget.xlsx");
+        let r = edit_xlsx(&ws, "budget.xlsx", &json!([
+            {"op": "insert_rows", "before": 4},
+            {"op": "set_cells", "cells": {"A4": "Internet", "B4": 3000}}
+        ]), None).unwrap();
+        assert!(r["changes"][0].as_str().unwrap().contains("check totals"), "{}", r);
+        let x = part(&f, "xl/worksheets/sheet1.xml");
+        let style = |cell: &str| x.split(&format!("r=\"{}\"", cell)).nth(1).and_then(|t| t.split("s=\"").nth(1)).map(|t| t.split('"').next().unwrap().to_string());
+        assert!(style("B3").is_some() && style("B4") == style("B3"), "new B4 takes B3's money format: {}", x);
+        assert!(x.contains("<f>SUM(B2:B3)</f>"), "a SUM ending just above the insert is not widened (same as Excel): {}", x);
         let _ = std::fs::remove_dir_all(dir);
     }
 
