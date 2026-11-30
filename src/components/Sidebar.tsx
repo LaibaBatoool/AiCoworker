@@ -1,6 +1,6 @@
 interface SidebarProps {
-  activeView: "cowork" | "debug";
-  onChangeView: (view: "cowork" | "debug") => void;
+  activeView: "cowork" | "debug" | "history";
+  onChangeView: (view: "cowork" | "debug" | "history") => void;
 }
 
 export default function Sidebar({ activeView, onChangeView }: SidebarProps) {
@@ -19,6 +19,16 @@ export default function Sidebar({ activeView, onChangeView }: SidebarProps) {
             <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z" strokeLinejoin="round" />
           </svg>
           Cowork
+        </button>
+        <button
+          className={`sidebar-item ${activeView === "history" ? "active" : ""}`}
+          onClick={() => onChangeView("history")}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <path d="M3 12a9 9 0 109-9 9.5 9.5 0 00-6.6 2.7L3 8" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M3 3v5h5M12 7v5l3.5 2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          History
         </button>
         <button
           className={`sidebar-item ${activeView === "debug" ? "active" : ""}`}

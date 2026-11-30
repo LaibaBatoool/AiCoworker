@@ -93,9 +93,37 @@ impl Store {
                  prev_hash TEXT NOT NULL,
                  hash TEXT NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS audit_ws ON audit(workspace, id);",
+             CREATE INDEX IF NOT EXISTS audit_ws ON audit(workspace, id);
+             CREATE TABLE IF NOT EXISTS runs (
+                 id INTEGER PRIMARY KEY,
+                 started_unix INTEGER NOT NULL,
+                 ended_unix INTEGER,
+                 workspace TEXT NOT NULL,
+                 goal TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 answer TEXT NOT NULL DEFAULT '',
+                 tool_calls INTEGER NOT NULL DEFAULT 0,
+                 tool_errors INTEGER NOT NULL DEFAULT 0,
+                 approvals_asked INTEGER NOT NULL DEFAULT 0,
+                 approvals_given INTEGER NOT NULL DEFAULT 0,
+                 api_calls INTEGER NOT NULL DEFAULT 0,
+                 prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                 completion_tokens INTEGER NOT NULL DEFAULT 0,
+                 total_tokens INTEGER NOT NULL DEFAULT 0,
+                 active_ms INTEGER NOT NULL DEFAULT 0,
+                 recording TEXT NOT NULL DEFAULT ''
+             );
+             CREATE INDEX IF NOT EXISTS runs_ws ON runs(workspace, id);",
         )
         .map_err(|e| format!("cannot create tables: {}", e))?;
+        // a run still open when the app starts was cut off (app closed or crashed mid-run)
+        conn.execute(
+            "UPDATE runs SET status = 'interrupted', ended_unix = COALESCE(ended_unix, started_unix)
+             WHERE status IN ('running', 'waiting')",
+            [],
+        )
+        .map_err(|e| format!("cannot update runs: {}", e))?;
         let mut store = Store { conn, path: path.to_path_buf(), head: None, alerts: Vec::new(), known_breaks: Vec::new() };
         let problems = store.verify_chain();
         store.head = store.last_row()?;
@@ -269,6 +297,228 @@ impl Store {
     }
 }
 
+// ---------- run history ----------
+//
+// One row per goal the user runs in the app. NOT hash-chained: the audit
+// table above is the evidence; this is a convenience view of it (what was
+// asked, how it ended, what it cost). A run's actions are the audit rows of
+// its workspace between its start and end.
+
+const MAX_GOAL_CHARS: usize = 2_000;
+const MAX_ANSWER_CHARS: usize = 6_000;
+
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+pub struct RunRow {
+    pub id: i64,
+    pub started_unix: i64,
+    pub ended_unix: Option<i64>,
+    pub workspace: String,
+    pub goal: String,
+    /// "gpt-oss-120b", or "gpt-oss-120b → gpt-oss-20b" when it switched to a backup.
+    pub model: String,
+    /// running | waiting | done | stopped | error | declined | interrupted
+    pub status: String,
+    pub answer: String,
+    pub tool_calls: i64,
+    pub tool_errors: i64,
+    pub approvals_asked: i64,
+    pub approvals_given: i64,
+    pub api_calls: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
+    /// Time the agent was working (waiting for the user's approval not counted).
+    pub active_ms: i64,
+    /// Replay file name in the recordings folder ("" = none).
+    pub recording: String,
+}
+
+/// What one call of the agent loop adds to its run.
+#[derive(Debug, Clone, Default)]
+pub struct RunStep {
+    /// waiting | done | stopped | error
+    pub status: String,
+    pub answer: Option<String>,
+    /// Model in use at the end of this step.
+    pub model: String,
+    /// Totals counted from the whole conversation (None = unknown, keep the old value).
+    pub tool_calls: Option<i64>,
+    pub tool_errors: Option<i64>,
+    pub approval_asked: bool,
+    pub approval_given: bool,
+    pub api_calls: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
+    pub active_ms: i64,
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    }
+}
+
+fn is_finished(status: &str) -> bool {
+    !matches!(status, "running" | "waiting")
+}
+
+const RUN_COLS: &str = "id, started_unix, ended_unix, workspace, goal, model, status, answer, tool_calls, tool_errors,
+    approvals_asked, approvals_given, api_calls, prompt_tokens, completion_tokens, total_tokens, active_ms, recording";
+
+fn run_from(r: &rusqlite::Row) -> rusqlite::Result<RunRow> {
+    Ok(RunRow {
+        id: r.get(0)?,
+        started_unix: r.get(1)?,
+        ended_unix: r.get(2)?,
+        workspace: r.get(3)?,
+        goal: r.get(4)?,
+        model: r.get(5)?,
+        status: r.get(6)?,
+        answer: r.get(7)?,
+        tool_calls: r.get(8)?,
+        tool_errors: r.get(9)?,
+        approvals_asked: r.get(10)?,
+        approvals_given: r.get(11)?,
+        api_calls: r.get(12)?,
+        prompt_tokens: r.get(13)?,
+        completion_tokens: r.get(14)?,
+        total_tokens: r.get(15)?,
+        active_ms: r.get(16)?,
+        recording: r.get(17)?,
+    })
+}
+
+impl Store {
+    pub fn run_start(&mut self, workspace: &str, goal: &str, model: &str) -> Result<i64, String> {
+        self.conn
+            .execute(
+                "INSERT INTO runs (started_unix, workspace, goal, model, status) VALUES (?1, ?2, ?3, ?4, 'running')",
+                params![now_unix(), workspace, clip(goal.trim(), MAX_GOAL_CHARS), model],
+            )
+            .map_err(|e| format!("cannot start run: {}", e))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn run(&self, id: i64) -> Result<RunRow, String> {
+        self.conn
+            .query_row(&format!("SELECT {} FROM runs WHERE id = ?1", RUN_COLS), params![id], run_from)
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("run {} not found", id))
+    }
+
+    /// Adds one agent-loop step to a run. Counters add up, totals are replaced.
+    pub fn run_step(&mut self, id: i64, s: &RunStep) -> Result<(), String> {
+        let cur = self.run(id)?;
+        if is_finished(&cur.status) {
+            return Err(format!("run {} already ended ({})", id, cur.status));
+        }
+        // keep the whole model path: "a → b" when a backup took over
+        let model = match s.model.trim() {
+            "" => cur.model.clone(),
+            m if cur.model.split(" → ").any(|x| x == m) => cur.model.clone(),
+            m => format!("{} → {}", cur.model, m),
+        };
+        let ended = if is_finished(&s.status) { Some(now_unix()) } else { None };
+        self.conn
+            .execute(
+                "UPDATE runs SET status = ?2, model = ?3, answer = COALESCE(?4, answer),
+                    tool_calls = COALESCE(?5, tool_calls), tool_errors = COALESCE(?6, tool_errors),
+                    approvals_asked = approvals_asked + ?7, approvals_given = approvals_given + ?8,
+                    api_calls = api_calls + ?9, prompt_tokens = prompt_tokens + ?10,
+                    completion_tokens = completion_tokens + ?11, total_tokens = total_tokens + ?12,
+                    active_ms = active_ms + ?13, ended_unix = COALESCE(?14, ended_unix)
+                 WHERE id = ?1",
+                params![
+                    id,
+                    s.status,
+                    model,
+                    s.answer.as_deref().map(|a| clip(a, MAX_ANSWER_CHARS)),
+                    s.tool_calls,
+                    s.tool_errors,
+                    s.approval_asked as i64,
+                    s.approval_given as i64,
+                    s.api_calls,
+                    s.prompt_tokens,
+                    s.completion_tokens,
+                    s.total_tokens,
+                    s.active_ms,
+                    ended
+                ],
+            )
+            .map_err(|e| format!("cannot update run: {}", e))?;
+        Ok(())
+    }
+
+    /// Ends a run from the user's side (declined an approval). Only `declined`
+    /// or `error`; a run that already ended is left as it is.
+    pub fn run_finish(&mut self, id: i64, status: &str, note: &str) -> Result<(), String> {
+        if !matches!(status, "declined" | "error") {
+            return Err(format!("'{}' is not a status the app can set", status));
+        }
+        let cur = self.run(id)?;
+        if is_finished(&cur.status) {
+            return Ok(());
+        }
+        self.conn
+            .execute(
+                "UPDATE runs SET status = ?2, answer = CASE WHEN ?3 = '' THEN answer ELSE ?3 END, ended_unix = ?4 WHERE id = ?1",
+                params![id, status, clip(note, MAX_ANSWER_CHARS), now_unix()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn run_attach_recording(&mut self, id: i64, file: &str) -> Result<(), String> {
+        self.conn
+            .execute("UPDATE runs SET recording = ?2 WHERE id = ?1", params![id, file])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Newest first; `workspace` None = all workspaces.
+    pub fn runs(&self, workspace: Option<&str>, limit: i64) -> Result<Vec<RunRow>, String> {
+        let sql = format!("SELECT {} FROM runs WHERE (?1 IS NULL OR workspace = ?1) ORDER BY id DESC LIMIT ?2", RUN_COLS);
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![workspace, limit.clamp(1, 1000)], run_from).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// The audit rows logged in the run's workspace while it ran (oldest
+    /// first), plus any tamper alert in that time.
+    pub fn run_actions(&self, id: i64) -> Result<Vec<StoreRow>, String> {
+        let run = self.run(id)?;
+        let end = run.ended_unix.unwrap_or_else(now_unix);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, timestamp_unix, workspace, tier, action, success, detail, hash FROM audit
+                 WHERE (workspace = ?1 OR action = 'AUDIT_TAMPER_DETECTED')
+                   AND timestamp_unix BETWEEN ?2 AND ?3
+                 ORDER BY id ASC LIMIT 500",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![run.workspace, run.started_unix, end], |r| {
+                Ok(StoreRow {
+                    id: r.get(0)?,
+                    timestamp_unix: r.get(1)?,
+                    workspace: r.get(2)?,
+                    tier: r.get(3)?,
+                    action: r.get(4)?,
+                    success: r.get::<_, i64>(5)? != 0,
+                    detail: r.get(6)?,
+                    hash: r.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+}
+
 // ---------- the one store the app uses ----------
 
 static STORE: Mutex<Option<Result<Store, String>>> = Mutex::new(None);
@@ -331,6 +581,30 @@ pub fn status() -> StoreStatus {
 
 pub fn recent(workspace: Option<&str>, limit: i64) -> Result<Vec<StoreRow>, String> {
     with_store(|s| s.recent(workspace, limit))?
+}
+
+pub fn run_start(workspace: &str, goal: &str, model: &str) -> Result<i64, String> {
+    with_store(|s| s.run_start(workspace, goal, model))?
+}
+
+pub fn run_step(id: i64, step: &RunStep) -> Result<(), String> {
+    with_store(|s| s.run_step(id, step))?
+}
+
+pub fn run_finish(id: i64, status: &str, note: &str) -> Result<(), String> {
+    with_store(|s| s.run_finish(id, status, note))?
+}
+
+pub fn run_attach_recording(id: i64, file: &str) -> Result<(), String> {
+    with_store(|s| s.run_attach_recording(id, file))?
+}
+
+pub fn runs(workspace: Option<&str>, limit: i64) -> Result<Vec<RunRow>, String> {
+    with_store(|s| s.runs(workspace, limit))?
+}
+
+pub fn run_actions(id: i64) -> Result<Vec<StoreRow>, String> {
+    with_store(|s| s.run_actions(id))?
 }
 
 #[cfg(test)]
@@ -473,5 +747,77 @@ mod tests {
         // the alert row is chained on, so the status still reports the old break
         assert!(s.status().problems.iter().any(|m| m.contains("row #1 was changed")));
         assert!(s.status().head_ok);
+    }
+
+    #[test]
+    fn run_history_adds_steps_and_ends_once() {
+        let p = temp_db("runs");
+        let mut s = Store::open(&p).unwrap();
+        let id = s.run_start("C:\\ws", "  Close Notepad  ", "openai/gpt-oss-120b").unwrap();
+        assert_eq!(s.run(id).unwrap().status, "running");
+        assert_eq!(s.run(id).unwrap().goal, "Close Notepad");
+        // step 1: paused for approval
+        let wait = RunStep { status: "waiting".into(), model: "openai/gpt-oss-120b".into(), tool_calls: Some(1), approval_asked: true, api_calls: 2, prompt_tokens: 900, completion_tokens: 100, total_tokens: 1000, active_ms: 1500, ..Default::default() };
+        s.run_step(id, &wait).unwrap();
+        // step 2: approved, finished on a backup model
+        let done = RunStep { status: "done".into(), answer: Some("Closed it.".into()), model: "openai/gpt-oss-20b".into(), tool_calls: Some(2), tool_errors: Some(1), approval_given: true, api_calls: 1, prompt_tokens: 400, completion_tokens: 50, total_tokens: 450, active_ms: 800, ..Default::default() };
+        s.run_step(id, &done).unwrap();
+        let r = s.run(id).unwrap();
+        assert_eq!(r.status, "done");
+        assert_eq!(r.answer, "Closed it.");
+        assert_eq!(r.model, "openai/gpt-oss-120b → openai/gpt-oss-20b", "backup switch is kept");
+        assert_eq!((r.tool_calls, r.tool_errors), (2, 1), "totals replace");
+        assert_eq!((r.approvals_asked, r.approvals_given), (1, 1));
+        assert_eq!((r.api_calls, r.total_tokens, r.prompt_tokens, r.active_ms), (3, 1450, 1300, 2300), "counters add up");
+        assert!(r.ended_unix.is_some());
+        // an ended run takes no more steps and keeps its status
+        assert!(s.run_step(id, &done).unwrap_err().contains("already ended"));
+        s.run_finish(id, "declined", "x").unwrap();
+        assert_eq!(s.run(id).unwrap().status, "done");
+        assert!(s.run_finish(id, "done", "").is_err(), "the app can only set declined/error");
+    }
+
+    #[test]
+    fn run_history_declined_interrupted_and_listing() {
+        let p = temp_db("runs2");
+        {
+            let mut s = Store::open(&p).unwrap();
+            let a = s.run_start("C:\\ws", "delete old logs", "m").unwrap();
+            s.run_step(a, &RunStep { status: "waiting".into(), approval_asked: true, ..Default::default() }).unwrap();
+            s.run_finish(a, "declined", "You declined \"delete_file\".").unwrap();
+            assert_eq!(s.run(a).unwrap().status, "declined");
+            assert!(s.run(a).unwrap().answer.contains("declined"));
+            s.run_start("C:\\other", "left running when the app closed", "m").unwrap();
+            let c = s.run_start("C:\\ws", "make a deck", "m").unwrap();
+            s.run_attach_recording(c, "1764500000000.json").unwrap();
+        }
+        // reopening = a new app session: open runs were cut off
+        let s = Store::open(&p).unwrap();
+        let all = s.runs(None, 50).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].goal, "make a deck", "newest first");
+        assert_eq!(all[0].recording, "1764500000000.json");
+        assert_eq!(all[0].status, "interrupted");
+        assert_eq!(all[1].status, "interrupted");
+        assert_eq!(all[2].status, "declined", "an ended run is not touched");
+        assert_eq!(s.runs(Some("C:\\ws"), 50).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn run_actions_are_the_runs_audit_rows() {
+        let p = temp_db("runacts");
+        let mut s = Store::open(&p).unwrap();
+        s.record("C:\\ws", "mutating", "before the run", true, "").unwrap();
+        let id = s.run_start("C:\\ws", "goal", "m").unwrap();
+        // back-date the run start so "before" falls outside its window
+        let before_ts = s.recent(None, 1).unwrap()[0].timestamp_unix;
+        s.conn.execute("UPDATE audit SET timestamp_unix = ?1 WHERE action = 'before the run'", params![before_ts - 100]).unwrap();
+        s.head = s.last_row().unwrap();
+        s.known_breaks = s.verify_chain(); // our own edit, not a tamper alarm for this test
+        s.record("C:\\ws", "mutating", "write_file: a.txt", true, "").unwrap();
+        s.record("C:\\other", "mutating", "other workspace", true, "").unwrap();
+        s.record("C:\\ws", "privileged", "delete_file: b.txt", false, "declined").unwrap();
+        let acts: Vec<String> = s.run_actions(id).unwrap().into_iter().map(|r| r.action).collect();
+        assert_eq!(acts, ["write_file: a.txt", "delete_file: b.txt"], "only this workspace, only while it ran, oldest first");
     }
 }

@@ -56,6 +56,11 @@ interface Props {
   pendingConfirmation: { tool_name: string; arguments: unknown } | null;
   onApprove: () => void;
   onDecline: () => void;
+  /** Run-history id of the current goal; saved in the recording so History can link to it. */
+  runId?: number | null;
+  /** A recording the History view wants played. */
+  replayFile?: string | null;
+  onReplayHandled?: () => void;
 }
 
 // ---------- helpers ----------
@@ -985,6 +990,8 @@ function friendlyReason(r: string): string {
 // ---------- main ----------
 export default function LiveRun(props: Props) {
   const { goal, workspaceRoot, running, finalAnswer, status, pendingConfirmation, onApprove, onDecline } = props;
+  const runIdRef = useRef(props.runId);
+  runIdRef.current = props.runId;
   const [open, setOpen] = useState(false);
   const [cards, setCards] = useState<Card[]>([]);
   const [phase, setPhase] = useState<Phase>("idle");
@@ -1164,7 +1171,7 @@ export default function LiveRun(props: Props) {
       const r = rec.current;
       rec.current = r; // keep recording the final tree
       setTimeout(() => {
-        if (r && r.events.length > 0) invoke("save_recording_tool", { content: JSON.stringify(r) }).catch(() => { });
+        if (r && r.events.length > 0) invoke("save_recording_tool", { content: JSON.stringify({ ...r, run_id: runIdRef.current ?? undefined }) }).catch(() => { });
         if (rec.current === r) rec.current = null;
       }, 2500);
     }
@@ -1186,6 +1193,14 @@ export default function LiveRun(props: Props) {
     return () => { cancelled = true; unlisten?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceRoot]);
+
+  // History view: "Watch replay"
+  useEffect(() => {
+    if (!props.replayFile) return;
+    if (!running) startReplay(props.replayFile);
+    props.onReplayHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.replayFile]);
 
   // ---- replay player ----
   async function startReplay(file: string) {

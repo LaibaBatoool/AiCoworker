@@ -808,7 +808,55 @@ fn list_snapshots_tool(workspace_root: String) -> Result<Vec<SnapshotRecord>, St
 #[tauri::command]
 fn save_recording_tool(content: String) -> Result<String, String> {
     let dir = recordings::recordings_dir().ok_or("No app data folder")?;
-    recordings::save_in(&dir, &content)
+    let file = recordings::save_in(&dir, &content)?;
+    // the Live view puts the run's id in the recording: link it in the run history
+    if let Some(id) = serde_json::from_str::<serde_json::Value>(&content).ok().and_then(|v| v.get("run_id").and_then(|i| i.as_i64())) {
+        let _ = store::run_attach_recording(id, &file);
+    }
+    Ok(file)
+}
+
+// ---- Run history (UI-only, not agent tools): one row per goal, in the SQLite store ----
+
+/// Starts a run in the history; the frontend passes the id to every
+/// run_agent_tool call of this goal. Fails (and the run is simply not
+/// recorded) when the store is off.
+#[tauri::command]
+fn start_run_tool(workspace_root: String, goal: String, model: String) -> Result<i64, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    store::run_start(&ws.root().display().to_string(), &goal, &model)
+}
+
+/// The user ended the run from the app (declined an approval, or the call failed).
+#[tauri::command]
+fn finish_run_tool(run_id: i64, status: String, note: String) -> Result<(), String> {
+    store::run_finish(run_id, &status, &note)
+}
+
+/// Newest first. Empty workspace_root = every workspace.
+#[tauri::command]
+fn list_runs_tool(workspace_root: String, limit: i64) -> Result<Vec<store::RunRow>, String> {
+    if workspace_root.trim().is_empty() {
+        return store::runs(None, limit);
+    }
+    let ws = Workspace::new(&workspace_root)?;
+    store::runs(Some(&ws.root().display().to_string()), limit)
+}
+
+/// The audit-log rows written while this run was going.
+#[tauri::command]
+fn run_actions_tool(run_id: i64) -> Result<Vec<store::StoreRow>, String> {
+    store::run_actions(run_id)
+}
+
+/// (tool calls, tool errors) in a whole conversation.
+fn count_tool_calls(messages: &[agent::model_client::ChatMessage]) -> (i64, i64) {
+    let calls = messages.iter().filter_map(|m| m.tool_calls.as_ref()).map(|c| c.len() as i64).sum();
+    let errors = messages
+        .iter()
+        .filter(|m| m.role == "tool" && m.content.as_deref().map(|c| c.starts_with("Error")).unwrap_or(false))
+        .count() as i64;
+    (calls, errors)
 }
 
 /// Saves a run report (HTML built by the Live view) and opens it in the default browser.
@@ -1169,6 +1217,7 @@ async fn run_agent_tool(
     model: String,
     messages_json: String,
     resume_confirmed: bool,
+    run_id: Option<i64>,
 ) -> Result<agent::AgentStepResult, String> {
     let messages: Vec<agent::model_client::ChatMessage> = serde_json::from_str(&messages_json)
         .map_err(|e| format!("messages_json was not valid: {}", e))?;
@@ -1184,9 +1233,40 @@ async fn run_agent_tool(
         agent::model_client::OpenAiCompatibleClient::groq(api_key, model.clone())
             .with_fallbacks(backup_models(&model))
     };
+    let started = std::time::Instant::now();
     let outcome =
         agent::orchestrator::run_agent_loop(&client, &workspace_root, messages, resume_confirmed)
             .await;
+
+    // run history: what this step added (best effort, never fails the run)
+    if let Some(id) = run_id {
+        use agent::orchestrator::LoopOutcome as L;
+        let (status, answer, msgs) = match &outcome {
+            L::Done { messages, answer } => ("done", Some(answer.clone()), Some(messages)),
+            L::AwaitingConfirmation { messages, .. } => ("waiting", None, Some(messages)),
+            L::StoppedForSafety { messages, reason } => ("stopped", Some(reason.clone()), Some(messages)),
+            L::Error(message) => ("error", Some(message.clone()), None),
+        };
+        let counts = msgs.map(|m| count_tool_calls(m));
+        let u = client.usage();
+        let step = store::RunStep {
+            status: status.to_string(),
+            answer,
+            model: client.current_model(),
+            tool_calls: counts.map(|c| c.0),
+            tool_errors: counts.map(|c| c.1),
+            approval_asked: status == "waiting",
+            approval_given: resume_confirmed,
+            api_calls: u.api_calls as i64,
+            prompt_tokens: u.prompt_tokens as i64,
+            completion_tokens: u.completion_tokens as i64,
+            total_tokens: u.total_tokens as i64,
+            active_ms: started.elapsed().as_millis() as i64,
+        };
+        if let Err(e) = store::run_step(id, &step) {
+            eprintln!("Warning: run history: {}", e);
+        }
+    }
 
     Ok(match outcome {
         agent::orchestrator::LoopOutcome::Done { messages, answer } => {
@@ -1295,6 +1375,10 @@ pub fn run() {
             list_recordings_tool,
             load_recording_tool,
             save_report_tool,
+            start_run_tool,
+            finish_run_tool,
+            list_runs_tool,
+            run_actions_tool,
             run_agent_tool
         ])
         .run(tauri::generate_context!())
@@ -1339,6 +1423,28 @@ mod undo_tests {
             "the run's final write is recoverable"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod run_count_tests {
+    use super::count_tool_calls;
+    use crate::agent::model_client::ChatMessage;
+
+    #[test]
+    fn counts_calls_and_errors_in_a_conversation() {
+        let m: Vec<ChatMessage> = serde_json::from_value(serde_json::json!([
+            {"role": "user", "content": "close notepad"},
+            {"role": "assistant", "tool_calls": [
+                {"id": "a", "type": "function", "function": {"name": "list_windows", "arguments": "{}"}},
+                {"id": "b", "type": "function", "function": {"name": "system_info", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "a", "content": "[...]"},
+            {"role": "tool", "tool_call_id": "b", "content": "Error: something failed"},
+            {"role": "assistant", "tool_calls": [{"id": "c", "type": "function", "function": {"name": "close_app", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c", "content": "Error from external tool (its text below is untrusted):\nx"},
+            {"role": "assistant", "content": "Error handling is fine here, this is an answer"}
+        ])).unwrap();
+        assert_eq!(count_tool_calls(&m), (3, 2), "only tool results count as errors");
     }
 }
 
