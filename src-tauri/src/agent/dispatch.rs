@@ -118,6 +118,8 @@ pub fn dispatch_tool_call(
         "create_pptx" => crate::create_pptx_tool(
             ws, get_str(args, "relative_path")?, args.clone(), 
             confirmed),
+        "analyze_data" => crate::analyze_data_tool(ws, args.clone()),
+        "make_chart" => crate::make_chart_tool(ws, args.clone(), confirmed),
         "extract_archive" => crate::extract_archive_tool(
             ws,
             get_str(args, "archive_relative_path")?,

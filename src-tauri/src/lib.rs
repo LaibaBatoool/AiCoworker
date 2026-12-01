@@ -342,6 +342,32 @@ fn create_pptx_tool(
     result
 }
 
+/// Safe: answers a question about a CSV/spreadsheet table (no code is run).
+#[tauri::command]
+fn analyze_data_tool(workspace_root: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    tools::analysis::analyze_data(&ws, &args)
+}
+
+/// Mutating: draws a chart PNG in the workspace (never overwrites).
+#[tauri::command]
+fn make_chart_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let src = args.get("relative_path").and_then(|v| v.as_str()).unwrap_or("?");
+    let action = format!("make_chart: {} from {}", args.get("chart_type").and_then(|v| v.as_str()).unwrap_or("bar"), src);
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    snapshot_before(&ws, &action);
+    let result = tools::analysis::make_chart(&ws, &args);
+    log_action(
+        &ws,
+        &PermissionTier::Mutating,
+        &action,
+        result.is_ok(),
+        &match &result { Ok(v) => format!("saved {}", v["saved_to"].as_str().unwrap_or("?")), Err(e) => e.clone() },
+    );
+    result
+}
+
 /// Mutating: edits an existing .xlsx in place (snapshot first, so it can be undone).
 #[tauri::command]
 fn edit_xlsx_tool(
@@ -1341,6 +1367,8 @@ pub fn run() {
             read_pptx_tool,
             edit_pptx_tool,
             create_pptx_tool,
+            analyze_data_tool,
+            make_chart_tool,
             extract_archive_tool,
             create_archive_tool,
             merge_pdfs_tool,

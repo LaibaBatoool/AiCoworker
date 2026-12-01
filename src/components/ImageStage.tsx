@@ -41,7 +41,7 @@ export function imageIcon(name: string): string {
 
 const thumbCache = new Map<string, string | null>();
 
-function Thumb({ root, path, badge, size = 160 }: { root: string; path: string; badge?: React.ReactNode; size?: number }) {
+export function Thumb({ root, path, badge, size = 160 }: { root: string; path: string; badge?: React.ReactNode; size?: number }) {
   const key = `${root}|${path}|${size}`;
   const [src, setSrc] = useState<string | null | undefined>(thumbCache.get(key));
   useEffect(() => {

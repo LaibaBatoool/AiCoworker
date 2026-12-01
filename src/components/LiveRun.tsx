@@ -13,7 +13,7 @@ import EmailStage, { emailTool, describeEmail, emailIcon } from "./EmailStage";
 import CalendarStage, { calTool, describeCal, calIcon } from "./CalendarStage";
 import NotesStage, { notesTool, describeNotes, notesIcon } from "./NotesStage";
 import DesktopStage, { DESKTOP_TOOLS, describeDesktop, desktopIcon } from "./DesktopStage";
-import ImageStage, { IMAGE_TOOLS, describeImage, imageIcon } from "./ImageStage";
+import ImageStage, { IMAGE_TOOLS, describeImage, imageIcon, Thumb } from "./ImageStage";
 
 // ---------- types ----------
 type AgentEvent =
@@ -126,6 +126,8 @@ function describe(name: string, a: any): string {
       return `Editing spreadsheet ${p} (${n} change${n === 1 ? "" : "s"})`;
     }
     case "read_spreadsheet": return `Reading spreadsheet ${p}`;
+    case "analyze_data": return a?.describe ? `Profiling the columns of ${p}` : `Analysing ${p}`;
+    case "make_chart": return `Drawing a ${a?.chart_type ?? "bar"} chart from ${p}`;
     case "create_pptx": {
       const n = Array.isArray(a?.slides) ? a.slides.length : 0;
       return `Building slide deck ${p} (${n} slide${n === 1 ? "" : "s"})`;
@@ -182,7 +184,7 @@ function icon(name: string): string {
        if (name.startsWith("mcp__")) return "🔌";
   const m: Record<string, string> = {
     write_file: "✍️", edit_file: "🩹", read_file: "📖", create_docx: "📝", read_docx: "📘", edit_docx: "✏️", create_xlsx: "📊", edit_xlsx: "🧮", create_pptx: "📽️", read_pptx: "📽️", edit_pptx: "🎞️",
-    read_spreadsheet: "📊", list_directory: "📂", search_files: "🔎", get_file_metadata: "ℹ️",
+    read_spreadsheet: "📊", analyze_data: "🧮", make_chart: "📈", list_directory: "📂", search_files: "🔎", get_file_metadata: "ℹ️",
     create_directory: "📁", delete_file: "🗑️", move_rename: "↪️", execute_command: "⌨️",
     fetch_url: "🌐", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
   };
@@ -743,6 +745,59 @@ function Checklist({ items, pinned }: { items: any; pinned?: boolean }) {
   );
 }
 
+// ---------------- data analysis (analyze_data / make_chart)
+
+function queryChips(a: any): string[] {
+  const chips: string[] = [];
+  const list = (v: any) => (Array.isArray(v) ? v : v ? [v] : []);
+  for (const f of list(a.filters ?? a.filter)) chips.push(`where ${f.column} ${f.op ?? "="} ${f.value === undefined ? "" : JSON.stringify(f.value)}`.trim());
+  if (a.group_by) chips.push(`per ${list(a.group_by).join(", ")}`);
+  for (const g of list(a.aggregate)) chips.push(`${g.fn ?? g.function ?? "sum"}${g.column ? ` of ${g.column}` : ""}`);
+  if (a.pivot) chips.push(`pivot ${a.pivot.rows} × ${a.pivot.columns}${a.pivot.value ? ` (${a.pivot.fn ?? "sum"} of ${a.pivot.value})` : ""}`);
+  if (Array.isArray(a.columns)) chips.push(`columns ${a.columns.join(", ")}`);
+  if (a.sort) chips.push(`sort by ${typeof a.sort === "string" ? a.sort : a.sort.by}${a.sort?.desc ? " ↓" : ""}`);
+  if (a.limit) chips.push(`top ${a.limit}`);
+  if (a.describe) chips.push("profile every column");
+  return chips;
+}
+
+function DataStage({ card, root }: { card: Card; root: string }) {
+  const a = card.args ?? {};
+  let res: any = null;
+  try { res = JSON.parse(card.preview); } catch { /* clipped preview */ }
+  const table = res?.result ?? res?.data;
+  const cols: any[] | undefined = res?.columns;
+  const cell = (v: any) => (v === null || v === undefined ? "" : typeof v === "number" ? v.toLocaleString() : String(v));
+  return (
+    <div className="lr-read lr-data">
+      <div className="lr-read-title">{card.name === "make_chart" ? "📈" : "🧮"} {shortName(a.relative_path ?? "")}{a.sheet ? ` · ${a.sheet}` : ""} <span className="lr-muted">— no code is run</span></div>
+      <div className="lr-data-chips">{queryChips(a).map((c, i) => <span key={i} className="lr-chip">{c}</span>)}{card.name === "make_chart" && <span className="lr-chip">{a.chart_type ?? "bar"} chart</span>}</div>
+      {card.status === "error" && <div className="lr-card-err">{card.preview.slice(0, 300)}</div>}
+      {card.status === "ok" && card.name === "make_chart" && res?.saved_to && (
+        <div className="lr-chart"><Thumb root={root} path={res.saved_to} size={640} /><div className="lr-muted">saved {res.saved_to}</div></div>
+      )}
+      {card.status === "ok" && table?.headers?.length > 0 && card.name === "analyze_data" && (
+        <div className="lr-sheet-wrap">
+          <table className="lr-sheet">
+            <thead><tr>{table.headers.map((h: string, i: number) => <th key={i}>{h}</th>)}</tr></thead>
+            <tbody>{(table.rows ?? []).slice(0, 30).map((r: any[], i: number) => <tr key={i} className="lr-block" style={{ animationDelay: `${Math.min(i, 20) * 60}ms` }}>{r.map((v, j) => <td key={j} className={typeof v === "number" ? "num" : ""}>{cell(v)}</td>)}</tr>)}</tbody>
+          </table>
+          {res.rows_matched !== undefined && <div className="lr-muted">{res.rows_matched} of {res.rows_in_file} rows matched{res.result_rows > 30 ? ` · ${res.result_rows} result rows` : ""}</div>}
+        </div>
+      )}
+      {card.status === "ok" && cols && (
+        <div className="lr-sheet-wrap">
+          <table className="lr-sheet">
+            <thead><tr><th>column</th><th>type</th><th>filled</th><th>min</th><th>max</th><th>mean</th></tr></thead>
+            <tbody>{cols.slice(0, 40).map((c: any, i: number) => <tr key={i}><td>{c.column}</td><td>{c.type}</td><td className="num">{c.filled}</td><td className="num">{cell(c.min ?? c.earliest)}</td><td className="num">{cell(c.max ?? c.latest)}</td><td className="num">{cell(c.mean)}</td></tr>)}</tbody>
+          </table>
+        </div>
+      )}
+      {card.status === "ok" && !res && <div className="lr-muted">Result received.</div>}
+    </div>
+  );
+}
+
 function Stage({ card, root }: { card: Card; root: string }) {
   const a = card.args ?? {};
   switch (card.name) {
@@ -751,6 +806,8 @@ function Stage({ card, root }: { card: Card; root: string }) {
     case "edit_file": return <DiffStage key={card.id} path={a.relative_path ?? ""} oldText={String(a.old_text ?? "")} newText={String(a.new_text ?? "")} />;
     case "create_xlsx": return <SheetStage key={card.id} args={a} />;
     case "edit_xlsx": return <XlsxEditStage key={card.id} card={card} />;
+    case "analyze_data":
+    case "make_chart": return <DataStage key={card.id} card={card} root={root} />;
     case "create_pptx": return <DeckStage key={card.id} args={a} />;
     case "edit_pptx": return <PptxEditStage key={card.id} card={card} />;
     case "create_docx": return <DocStage key={card.id} args={a} />;

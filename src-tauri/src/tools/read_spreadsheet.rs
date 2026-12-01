@@ -67,7 +67,7 @@ fn col_letters(mut c: usize) -> String {
     s.iter().rev().collect()
 }
 
-fn cell_to_json(d: &Data) -> Value {
+pub(crate) fn cell_to_json(d: &Data) -> Value {
     match d {
         Data::Empty => Value::Null,
         Data::Int(i) => json!(i),
@@ -117,7 +117,7 @@ fn excel_serial_to_iso(serial: f64) -> String {
 }
 
 /// Small RFC 4180 CSV parser: quoted fields, "" escapes, newlines inside quotes.
-fn parse_delimited(text: &str, delim: char) -> Vec<Vec<String>> {
+pub(crate) fn parse_delimited(text: &str, delim: char) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();
@@ -158,7 +158,7 @@ fn parse_delimited(text: &str, delim: char) -> Vec<Vec<String>> {
 
 /// CSV cells come back as numbers when they clearly are numbers ("120",
 /// "-3.5"), otherwise as text. Leading zeros ("007") stay text.
-fn csv_cell(s: &str) -> Value {
+pub(crate) fn csv_cell(s: &str) -> Value {
     let t = s.trim();
     if t.is_empty() {
         return Value::Null;

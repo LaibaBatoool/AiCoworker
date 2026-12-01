@@ -28,6 +28,7 @@ kamadak-exif = "0.6"
 docx-rs = "0.4.22"
 rust_xlsxwriter = "0.79"
 calamine = "0.36"
+plotters = { version = "0.3.7", default-features = false, features = ["bitmap_backend", "bitmap_encoder", "ab_glyph", "line_series", "point_series"] }
 wait-timeout = "0.2.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 async-trait = "0.1"

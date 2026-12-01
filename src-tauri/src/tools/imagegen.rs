@@ -133,7 +133,7 @@ fn slug(prompt: &str) -> String {
 }
 
 /// `name.ext`, then `name (1).ext`, ... — never overwrites.
-fn free_name(p: &Path) -> PathBuf {
+pub(crate) fn free_name(p: &Path) -> PathBuf {
     if !p.exists() {
         return p.to_path_buf();
     }
@@ -145,7 +145,7 @@ fn free_name(p: &Path) -> PathBuf {
 
 /// Create the folders of `rel` one level at a time; every level is boundary-checked
 /// by Workspace::resolve first, so nothing can be created outside the workspace.
-fn ensure_folders(ws: &Workspace, rel: &str) -> Result<(), String> {
+pub(crate) fn ensure_folders(ws: &Workspace, rel: &str) -> Result<(), String> {
     let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
     let mut cur = String::new();
     for part in parts.iter().take(parts.len().saturating_sub(1)) {
