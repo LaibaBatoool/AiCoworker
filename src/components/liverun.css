@@ -367,3 +367,26 @@
 .lr-chart { margin-top: 4px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .lr-chart .im-thumb { width: auto; height: auto; max-width: 100%; aspect-ratio: auto; padding: 0; background: none; border: none; }
 .lr-chart .im-thumb img { display: block; width: auto; height: auto; max-width: 100%; object-fit: contain; border-radius: 8px; background: #fff; }
+
+/* ---------- file cleanup ---------- */
+.lr-clean-sum { font-size: 13.5px; margin: 6px 0 10px; }
+.lr-dup { border: 1px solid var(--lr-line, #2c2c2c); border-radius: 9px; padding: 7px 10px; margin-bottom: 8px; }
+.lr-dup-head { font-size: 12px; opacity: 0.7; margin-bottom: 4px; }
+.lr-dup-file { font-size: 12.5px; padding: 2px 0; word-break: break-all; display: flex; gap: 8px; align-items: baseline; }
+.lr-dup-file .lr-op-tag { flex: none; }
+.lr-size { flex: none; min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; opacity: 0.85; }
+.lr-bars { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+.lr-bar-row { display: grid; grid-template-columns: 90px 1fr 130px; gap: 10px; align-items: center; font-size: 12.5px; }
+.lr-bar { height: 10px; border-radius: 5px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+.lr-bar > span { display: block; height: 100%; border-radius: 5px; background: linear-gradient(90deg, #8b5cf6, #3b82f6); }
+.lr-bar-val { text-align: right; opacity: 0.8; font-variant-numeric: tabular-nums; }
+.lr-h { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.6; margin: 6px 0 4px; }
+.lr-rns { display: flex; flex-direction: column; gap: 3px; }
+.lr-rn { display: grid; grid-template-columns: 1fr 22px 1fr; gap: 6px; font-size: 12.5px; align-items: baseline; }
+.lr-rn .lr-old { opacity: 0.6; text-decoration: line-through; word-break: break-all; }
+.lr-rn .lr-new { color: #86efac; word-break: break-all; }
+.lr-rn .lr-rn-arrow { text-align: center; opacity: 0.6; }
+.lr-buckets { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.lr-bucket { border: 1px solid var(--lr-line, #2c2c2c); border-radius: 9px; padding: 7px 10px; font-size: 12.5px; }
+.lr-bucket-name { font-weight: 600; margin-bottom: 4px; }
+.lr-bucket-file { opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }

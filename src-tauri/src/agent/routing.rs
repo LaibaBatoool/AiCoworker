@@ -46,6 +46,10 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "word document", "word file", "word doc", "ms word", "microsoft word", "powerpoint",
         "pptx", "slides", "slide deck", "presentation", "presentations",
     ]),
+    ("cleanup", "tidy folders: duplicate files, what takes space, rename many files with a pattern, sort files into subfolders", &[
+        "duplicate", "duplicates", "identical", "same files", "taking space", "takes space", "disk space", "free space", "storage",
+        "biggest files", "largest files", "big files", "rename", "renaming", "clean up", "cleanup", "tidy", "organize", "organise", "sort my", "downloads",
+    ]),
     ("data", "analyse tables in CSV/Excel files without code (totals, averages, group by, top N, pivot) and draw charts as pictures", &[
         "csv", "xlsx", "xls", "excel", "spreadsheet", "spreadsheets", "chart", "charts", "graph", "plot", "average", "averages",
         "median", "analyse", "analyze", "analysis", "statistics", "stats", "pivot", "trend", "trends", "breakdown", "per month",
@@ -78,6 +82,7 @@ pub fn group_of(tool: &str) -> &'static str {
     match tool {
         "create_docx" | "read_docx" | "edit_docx" | "create_xlsx" | "edit_xlsx" | "read_pptx" | "edit_pptx" | "create_pptx" | "read_spreadsheet" | "convert_to_pdf" | "merge_pdfs" | "extract_pdf_pages" => "office",
         "analyze_data" | "make_chart" => "data",
+        "find_duplicates" | "folder_sizes" | "bulk_rename" | "organize_files" => "cleanup",
         "fetch_url" => "web",
         "extract_archive" | "create_archive" => "archive",
         "git_diff" | "git_status" | "git_log" | "git_commit" | "list_snapshots" | "restore_snapshot" => "git",
@@ -242,7 +247,7 @@ mod tests {
     }
     fn all() -> Vec<ToolSchema> {
         ["read_file", "write_file", "list_directory", "delete_file", "execute_command", "create_docx", "create_xlsx",
-         "fetch_url", "extract_archive", "git_commit", "restore_snapshot", "open_in_default_app", "analyze_data", "brand_new_tool",
+         "fetch_url", "extract_archive", "git_commit", "restore_snapshot", "open_in_default_app", "analyze_data", "bulk_rename", "brand_new_tool",
          "mcp__memory__create_entities", "mcp__memory__search_nodes", "mcp__bench__get_weather"]
             .iter().map(|n| t(n)).collect()
     }
@@ -296,6 +301,9 @@ mod tests {
         assert!(active_groups(&all(), &[user("Which product sold most in sales.csv? Make a bar chart")]).contains("data"));
         assert!(active_groups(&all(), &[user("average marks per subject")]).contains("data"));
         assert_eq!(group_of("make_chart"), "data");
+        assert!(active_groups(&all(), &[user("find duplicate photos and tell me what's taking space")]).contains("cleanup"));
+        assert!(active_groups(&all(), &[user("Rename these to Lecture-01, Lecture-02")]).contains("cleanup"));
+        assert_eq!(group_of("bulk_rename"), "cleanup");
     }
 
         #[test]
@@ -311,8 +319,9 @@ mod tests {
     #[test]
     fn backend_messages_dont_load_groups() {
         // the checklist / claim-check messages say "tool" and "file"; only the user's words count
-        let msgs = vec![user("Rename every .txt file in notes"), user(&crate::agent::checklist::plan_request())];
-        assert_eq!(active_groups(&all(), &msgs).into_iter().collect::<Vec<_>>(), vec!["core"]);
+        let goal = user("Rename every .txt file in notes");
+        let msgs = vec![goal.clone(), user(&crate::agent::checklist::plan_request())];
+        assert_eq!(active_groups(&all(), &msgs), active_groups(&all(), &[goal]), "the plan request adds no group");
     }
 
     #[test]

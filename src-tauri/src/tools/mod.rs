@@ -30,3 +30,4 @@ pub mod images;
 pub mod vision;
 pub mod pptx_engine;
 pub mod analysis;
+pub mod cleanup;

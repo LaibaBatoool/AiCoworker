@@ -127,6 +127,10 @@ function describe(name: string, a: any): string {
     }
     case "read_spreadsheet": return `Reading spreadsheet ${p}`;
     case "analyze_data": return a?.describe ? `Profiling the columns of ${p}` : `Analysing ${p}`;
+    case "find_duplicates": return `Looking for duplicate files in ${p || "the workspace"}`;
+    case "folder_sizes": return `Measuring what takes space in ${p || "the workspace"}`;
+    case "bulk_rename": return `${a?.dry_run ? "Previewing" : "Renaming"} files in ${p}`;
+    case "organize_files": return `${a?.dry_run ? "Planning how to sort" : "Sorting"} ${p} by ${a?.by ?? "type"}`;
     case "make_chart": return `Drawing a ${a?.chart_type ?? "bar"} chart from ${p}`;
     case "create_pptx": {
       const n = Array.isArray(a?.slides) ? a.slides.length : 0;
@@ -184,7 +188,7 @@ function icon(name: string): string {
        if (name.startsWith("mcp__")) return "🔌";
   const m: Record<string, string> = {
     write_file: "✍️", edit_file: "🩹", read_file: "📖", create_docx: "📝", read_docx: "📘", edit_docx: "✏️", create_xlsx: "📊", edit_xlsx: "🧮", create_pptx: "📽️", read_pptx: "📽️", edit_pptx: "🎞️",
-    read_spreadsheet: "📊", analyze_data: "🧮", make_chart: "📈", list_directory: "📂", search_files: "🔎", get_file_metadata: "ℹ️",
+    read_spreadsheet: "📊", analyze_data: "🧮", make_chart: "📈", find_duplicates: "👯", folder_sizes: "💽", bulk_rename: "🏷️", organize_files: "🗂️", list_directory: "📂", search_files: "🔎", get_file_metadata: "ℹ️",
     create_directory: "📁", delete_file: "🗑️", move_rename: "↪️", execute_command: "⌨️",
     fetch_url: "🌐", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
   };
@@ -798,6 +802,84 @@ function DataStage({ card, root }: { card: Card; root: string }) {
   );
 }
 
+// ---------------- file cleanup (find_duplicates / folder_sizes / bulk_rename / organize_files)
+
+function CleanupStage({ card }: { card: Card }) {
+  const a = card.args ?? {};
+  let r: any = null;
+  try { r = JSON.parse(card.preview); } catch { /* clipped preview */ }
+  const title: Record<string, string> = { find_duplicates: "👯 Duplicate files", folder_sizes: "💽 What takes space", bulk_rename: "🏷️ Rename", organize_files: "🗂️ Sort into folders" };
+  const preview = !!a.dry_run;
+  const delay = (i: number) => ({ animationDelay: `${Math.min(i, 25) * 70}ms` });
+  return (
+    <div className="lr-read lr-clean">
+      <div className="lr-read-title">
+        {title[card.name] ?? card.name} <span className="lr-muted">— {a.relative_path || "."}{preview ? " · preview, nothing changed yet" : ""}</span>
+      </div>
+      {card.status === "waiting" && <div className="lr-amber">⏸ waiting for your approval</div>}
+      {card.status === "error" && <div className="lr-card-err">{card.preview.slice(0, 300)}</div>}
+      {card.status === "ok" && !r && <div className="lr-muted">Done.</div>}
+
+      {card.status === "ok" && r && card.name === "find_duplicates" && (
+        <>
+          <div className="lr-clean-sum">{r.duplicate_groups === 0 ? `No duplicates among ${r.files_checked} files.` : `${r.extra_copies} extra cop${r.extra_copies === 1 ? "y" : "ies"} in ${r.duplicate_groups} group${r.duplicate_groups === 1 ? "" : "s"} · ${r.wasted} wasted · ${r.files_checked} files checked`}</div>
+          {(r.groups ?? []).slice(0, 8).map((g: any, i: number) => (
+            <div key={i} className="lr-dup lr-block" style={delay(i)}>
+              <div className="lr-dup-head">{g.copies} copies · {g.size} each</div>
+              <div className="lr-dup-file keep"><span className="lr-op-tag add">keep</span>{g.keep}</div>
+              {(g.extras ?? []).slice(0, 5).map((x: string, j: number) => <div key={j} className="lr-dup-file"><span className="lr-op-tag del">extra</span>{x}</div>)}
+            </div>
+          ))}
+        </>
+      )}
+
+      {card.status === "ok" && r && card.name === "folder_sizes" && (
+        <>
+          <div className="lr-clean-sum">{r.total} in {r.files} files</div>
+          <div className="lr-bars">
+            {(r.by_type ?? []).map((t: any, i: number) => (
+              <div key={t.type} className="lr-bar-row lr-block" style={delay(i)}>
+                <span className="lr-bar-label">{t.type}</span>
+                <span className="lr-bar"><span style={{ width: `${Math.max(t.percent, 1)}%` }} /></span>
+                <span className="lr-bar-val">{t.size} · {t.percent}%</span>
+              </div>
+            ))}
+          </div>
+          <div className="lr-h">Largest files</div>
+          {(r.largest_files ?? []).slice(0, 8).map((f: any, i: number) => (
+            <div key={f.path} className="lr-dup-file lr-block" style={delay(i)}><span className="lr-size">{f.size}</span>{f.path}<span className="lr-muted"> · {f.modified}</span></div>
+          ))}
+        </>
+      )}
+
+      {card.status === "ok" && r && card.name === "bulk_rename" && (
+        <>
+          <div className="lr-clean-sum">{preview ? `${r.would_rename} file(s) would be renamed` : `${r.renamed} file(s) renamed`}{r.unchanged ? ` · ${r.unchanged} already right` : ""}</div>
+          <div className="lr-rns">
+            {(r.changes ?? []).slice(0, 30).map((c: any, i: number) => (
+              <div key={i} className="lr-rn lr-block" style={delay(i)}><span className="lr-old">{c.from}</span><span className="lr-rn-arrow">→</span><span className="lr-new">{c.to}</span></div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {card.status === "ok" && r && card.name === "organize_files" && (
+        <>
+          <div className="lr-clean-sum">{preview ? `${r.would_move} file(s) would move` : `${r.moved} file(s) moved`} into {(r.into ?? []).length} folder(s)</div>
+          <div className="lr-buckets">
+            {(r.into ?? []).map((b: any, i: number) => (
+              <div key={b.folder} className="lr-bucket lr-block" style={delay(i)}>
+                <div className="lr-bucket-name">📁 {b.folder} <span className="lr-muted">{b.files}</span></div>
+                {(b.examples ?? []).map((e: string) => <div key={e} className="lr-bucket-file">{e}</div>)}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Stage({ card, root }: { card: Card; root: string }) {
   const a = card.args ?? {};
   switch (card.name) {
@@ -808,6 +890,10 @@ function Stage({ card, root }: { card: Card; root: string }) {
     case "edit_xlsx": return <XlsxEditStage key={card.id} card={card} />;
     case "analyze_data":
     case "make_chart": return <DataStage key={card.id} card={card} root={root} />;
+    case "find_duplicates":
+    case "folder_sizes":
+    case "bulk_rename":
+    case "organize_files": return <CleanupStage key={card.id} card={card} />;
     case "create_pptx": return <DeckStage key={card.id} args={a} />;
     case "edit_pptx": return <PptxEditStage key={card.id} card={card} />;
     case "create_docx": return <DocStage key={card.id} args={a} />;

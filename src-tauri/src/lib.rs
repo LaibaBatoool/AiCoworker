@@ -342,6 +342,58 @@ fn create_pptx_tool(
     result
 }
 
+// ---- File cleanup (tools/cleanup.rs) ----
+
+/// Safe: groups of files with identical content.
+#[tauri::command]
+fn find_duplicates_tool(workspace_root: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    tools::cleanup::find_duplicates(&ws, &args)
+}
+
+/// Safe: what is taking space in a folder.
+#[tauri::command]
+fn folder_sizes_tool(workspace_root: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    tools::cleanup::folder_sizes(&ws, &args)
+}
+
+/// Mutating: renames many files; dry_run is a preview that changes nothing (no checkpoint, no snapshot).
+#[tauri::command]
+fn bulk_rename_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    if args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return tools::cleanup::bulk_rename(&ws, &args);
+    }
+    let action = format!("bulk_rename: {} ({})", args.get("relative_path").and_then(|v| v.as_str()).unwrap_or("?"), args.get("match").and_then(|v| v.as_str()).unwrap_or("*"));
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    snapshot_before(&ws, &action);
+    let result = tools::cleanup::bulk_rename(&ws, &args);
+    log_action(&ws, &PermissionTier::Mutating, &action, result.is_ok(), &match &result {
+        Ok(v) => format!("renamed {} file(s)", v["renamed"]),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
+/// Mutating: moves the files of a folder into subfolders; dry_run is a preview.
+#[tauri::command]
+fn organize_files_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    if args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return tools::cleanup::organize_files(&ws, &args);
+    }
+    let action = format!("organize_files: {} by {}", args.get("relative_path").and_then(|v| v.as_str()).unwrap_or("?"), args.get("by").and_then(|v| v.as_str()).unwrap_or("type"));
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    snapshot_before(&ws, &action);
+    let result = tools::cleanup::organize_files(&ws, &args);
+    log_action(&ws, &PermissionTier::Mutating, &action, result.is_ok(), &match &result {
+        Ok(v) => format!("moved {} file(s)", v["moved"]),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
 /// Safe: answers a question about a CSV/spreadsheet table (no code is run).
 #[tauri::command]
 fn analyze_data_tool(workspace_root: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -1369,6 +1421,10 @@ pub fn run() {
             create_pptx_tool,
             analyze_data_tool,
             make_chart_tool,
+            find_duplicates_tool,
+            folder_sizes_tool,
+            bulk_rename_tool,
+            organize_files_tool,
             extract_archive_tool,
             create_archive_tool,
             merge_pdfs_tool,
