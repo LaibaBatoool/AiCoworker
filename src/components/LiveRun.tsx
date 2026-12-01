@@ -150,6 +150,11 @@ function describe(name: string, a: any): string {
     case "execute_command": return `Running: ${a?.command ?? ""}`;
     case "fetch_url": return `Opening ${a?.url ?? "a web page"}`;
     case "convert_to_pdf": return `Converting ${p} to PDF`;
+    case "create_pdf": return `Making PDF ${norm(a?.output_relative_path)}${a?.source_relative_path ? ` from ${norm(a.source_relative_path)}` : ""}`;
+    case "stamp_pdf": return `Adding ${[a?.page_numbers ? "page numbers" : "", a?.watermark ? `“${a.watermark}” watermark` : ""].filter(Boolean).join(" and ") || "a stamp"} to ${p}`;
+    case "rotate_pdf_pages": return `Turning ${a?.pages ? `pages ${a.pages}` : "every page"} of ${p} by ${a?.degrees ?? 90}°`;
+    case "split_pdf": return `Splitting ${p}${a?.ranges ? ` into ${a.ranges.length} parts` : ` every ${a?.every_n_pages ?? 1} page(s)`}`;
+    case "compress_pdf": return `Shrinking ${p} (${a?.level ?? "balanced"})`;
     case "git_commit": return `Committing: ${a?.message ?? ""}`;
     case "git_diff": return "Reviewing changes (git diff)";
     case "git_status": return "Checking git status";
@@ -880,6 +885,92 @@ function CleanupStage({ card }: { card: Card }) {
   );
 }
 
+// ---------------- PDF tools (create / stamp / rotate / split / compress)
+
+function PdfPage({ label, mark, numberAt, turn = 0, delay = 0 }: { label?: string; mark?: string; numberAt?: string; turn?: number; delay?: number }) {
+  const pos = (numberAt ?? "bottom-center").split("-");
+  return (
+    <div className="lr-pdf-slot lr-block" style={{ animationDelay: `${delay}ms` }}>
+      <div className="lr-pdf-page" style={{ transform: `rotate(${turn}deg)` }}>
+        <div className="lr-pdf-lines"><i /><i /><i /><i /><i /></div>
+        {mark && <div className="lr-pdf-mark">{mark}</div>}
+        {label && <div className={`lr-pdf-num ${pos[0]} ${pos[1] ?? "center"}`}>{label}</div>}
+      </div>
+    </div>
+  );
+}
+
+function PdfStage({ card }: { card: Card }) {
+  const a = card.args ?? {};
+  let r: any = null;
+  try { r = JSON.parse(card.preview); } catch { /* clipped preview */ }
+  const title: Record<string, string> = { create_pdf: "📄 New PDF", stamp_pdf: "🔖 Page numbers & watermark", rotate_pdf_pages: "↻ Rotate pages", split_pdf: "✂️ Split PDF", compress_pdf: "🗜️ Smaller PDF" };
+  const src = card.name === "create_pdf" ? (a.source_relative_path || "your notes") : (a.relative_path || "");
+  const delay = (i: number) => Math.min(i, 12) * 80;
+  const outline: string[] = card.name === "create_pdf" && typeof a.content === "string"
+    ? a.content.split("\n").filter((l: string) => /^#{1,3} /.test(l.trim())).slice(0, 10).map((l: string) => l.trim())
+    : [];
+  return (
+    <div className="lr-read lr-pdf">
+      <div className="lr-read-title">{title[card.name] ?? card.name} <span className="lr-muted">— {src} → {card.name === "split_pdf" ? `${a.output_folder || "."}/` : (a.output_relative_path ?? "")} · original not changed</span></div>
+      {card.status === "waiting" && <div className="lr-amber">⏸ waiting for your approval</div>}
+      {card.status === "error" && <div className="lr-card-err">{card.preview.slice(0, 300)}</div>}
+      {card.status === "declined" && <div className="lr-muted">You declined — nothing was written.</div>}
+
+      {card.name === "create_pdf" && outline.length > 0 && (
+        <div className="lr-pdf-outline">{outline.map((h, i) => <div key={i} className={`lr-block h${h.indexOf(" ")}`} style={{ animationDelay: `${delay(i)}ms` }}>{h.replace(/^#+ /, "")}</div>)}</div>
+      )}
+      {card.status === "ok" && r && card.name === "create_pdf" && (
+        <div className="lr-clean-sum">{r.pages} page{r.pages === 1 ? "" : "s"}{r.tables ? ` · ${r.tables} table${r.tables === 1 ? "" : "s"}` : ""}{r.list_items ? ` · ${r.list_items} list items` : ""}</div>
+      )}
+
+      {card.name === "stamp_pdf" && (
+        <>
+          <div className="lr-pdf-row">{[0, 1, 2].map((i) => (
+            <PdfPage key={i} delay={delay(i)} mark={a.watermark} numberAt={a.position}
+              label={a.page_numbers ? String(a.number_format || "Page {n} of {total}").replace("{n}", String((a.start_at ?? 1) + i)).replace("{total}", r?.total_pages ? String(r.total_pages) : "N") : undefined} />
+          ))}</div>
+          {card.status === "ok" && r && <div className="lr-clean-sum">{r.pages_stamped} of {r.total_pages} pages stamped{r.first_number ? ` · “${r.first_number}” … “${r.last_number}”` : ""}{r.watermark ? ` · watermark “${r.watermark}”` : ""}</div>}
+        </>
+      )}
+
+      {card.name === "rotate_pdf_pages" && (
+        <>
+          <div className="lr-pdf-row">{(Array.isArray(r?.pages_rotated) ? r.pages_rotated.slice(0, 4) : [null, null, null]).map((n: number | null, i: number) => (
+            <div key={i} className="lr-pdf-col"><PdfPage delay={delay(i)} turn={card.status === "ok" ? Number(r?.degrees ?? a.degrees ?? 90) : 0} />{n !== null && <span className="lr-muted">page {n}</span>}</div>
+          ))}</div>
+          {card.status === "ok" && r && <div className="lr-clean-sum">Turned {r.pages_rotated?.length ?? 0} of {r.total_pages} pages by {r.degrees}° clockwise</div>}
+        </>
+      )}
+
+      {card.status === "ok" && r && card.name === "split_pdf" && (
+        <>
+          <div className="lr-clean-sum">{r.files?.length ?? 0} files from {r.total_pages} pages</div>
+          <div className="lr-buckets">{(r.files ?? []).slice(0, 24).map((f: any, i: number) => (
+            <div key={f.file} className="lr-bucket lr-block" style={{ animationDelay: `${delay(i)}ms` }}>
+              <div className="lr-bucket-name">📄 {shortName(f.file)}</div>
+              <div className="lr-bucket-file">pages {f.pages} · {f.page_count} page{f.page_count === 1 ? "" : "s"}</div>
+            </div>
+          ))}</div>
+        </>
+      )}
+
+      {card.status === "ok" && r && card.name === "compress_pdf" && (
+        <>
+          <div className="lr-bars">
+            <div className="lr-bar-row"><span className="lr-bar-label">before</span><span className="lr-bar"><span style={{ width: "100%" }} /></span><span className="lr-bar-val">{r.original_size}</span></div>
+            <div className="lr-bar-row lr-block"><span className="lr-bar-label">after</span><span className="lr-bar"><span style={{ width: `${Math.max(2, 100 - (r.saved_percent ?? 0))}%` }} /></span><span className="lr-bar-val">{r.new_size}{r.output ? ` · −${r.saved_percent}%` : ""}</span></div>
+          </div>
+          <div className="lr-clean-sum">{r.output ? `${r.images_recompressed} photo(s) re-saved` : "No smaller file was possible — nothing written."}</div>
+        </>
+      )}
+
+      {card.status === "ok" && r?.note && <div className="lr-amber lr-pdf-note">{String(r.note).replace(/\s*Tell the user\.?$/, "")}</div>}
+      {card.status === "ok" && !r && <div className="lr-muted">Done.</div>}
+    </div>
+  );
+}
+
 function Stage({ card, root }: { card: Card; root: string }) {
   const a = card.args ?? {};
   switch (card.name) {
@@ -894,6 +985,11 @@ function Stage({ card, root }: { card: Card; root: string }) {
     case "folder_sizes":
     case "bulk_rename":
     case "organize_files": return <CleanupStage key={card.id} card={card} />;
+    case "create_pdf":
+    case "stamp_pdf":
+    case "rotate_pdf_pages":
+    case "split_pdf":
+    case "compress_pdf": return <PdfStage key={card.id} card={card} />;
     case "create_pptx": return <DeckStage key={card.id} args={a} />;
     case "edit_pptx": return <PptxEditStage key={card.id} card={card} />;
     case "create_docx": return <DocStage key={card.id} args={a} />;

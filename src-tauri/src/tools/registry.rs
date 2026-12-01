@@ -642,6 +642,87 @@ pub fn all_tool_schemas() -> Vec<ToolSchema> {
             }),
         ),
         tool(
+            "create_pdf",
+            "Make a NEW PDF from notes: markdown or plain text, given inline as 'content' or from a .md/.txt file in the workspace. Supports # headings, paragraphs, **bold**, *italic*, `code`, - and 1. lists (nested), | tables |, > quotes, ``` code blocks ```, --- lines and \\newpage. Adds 'Page n of N' footers by default. Uses standard PDF fonts: Western European text only (other scripts become '?', and the result says how many). For Word files use convert_to_pdf instead.",
+            "mutating",
+            json!({
+                "type": "object",
+                "properties": {
+                    "output_relative_path": { "type": "string", "description": "New .pdf file (must not exist yet)." },
+                    "content": { "type": "string", "description": "The markdown/text to put in the PDF. Write ALL of it; nothing is added for you." },
+                    "source_relative_path": { "type": "string", "description": "Instead of content: a .md or .txt file in the workspace (.txt keeps every line as written)." },
+                    "title": { "type": "string", "description": "Optional big title at the top (also the PDF's document title)." },
+                    "page_size": { "type": "string", "enum": ["A4", "Letter", "A5", "Legal", "A4-landscape"] },
+                    "font_size": { "type": "number", "description": "Body text size in points, 8-16 (default 11)." },
+                    "page_numbers": { "type": "boolean", "description": "Footer 'Page n of N' (default true)." }
+                },
+                "required": ["output_relative_path"]
+            }),
+        ),
+        tool(
+            "stamp_pdf",
+            "Add page numbers and/or a big diagonal see-through watermark (e.g. DRAFT, CONFIDENTIAL) to every page (or chosen pages) of a PDF, saved as a NEW PDF; the original is not changed. Works on rotated and odd-sized pages.",
+            "mutating",
+            json!({
+                "type": "object",
+                "properties": {
+                    "relative_path": { "type": "string", "description": "Source PDF." },
+                    "output_relative_path": { "type": "string", "description": "New .pdf file (must not exist yet)." },
+                    "page_numbers": { "type": "boolean", "description": "true = add page numbers." },
+                    "number_format": { "type": "string", "description": "Text with {n} and optional {total}. Default \"Page {n} of {total}\"." },
+                    "position": { "type": "string", "enum": ["bottom-center", "bottom-right", "bottom-left", "top-center", "top-right", "top-left"] },
+                    "start_at": { "type": "integer", "description": "Number shown on the first stamped page (default 1)." },
+                    "pages": { "type": "string", "description": "Which pages to stamp, e.g. \"2-\" to skip a cover page (default all). {total} counts only these pages." },
+                    "watermark": { "type": "string", "description": "Watermark text, max 60 characters." }
+                },
+                "required": ["relative_path", "output_relative_path"]
+            }),
+        ),
+        tool(
+            "rotate_pdf_pages",
+            "Turn pages of a PDF (e.g. scanned pages that are sideways or upside down) and save as a NEW PDF; the original is not changed. Lossless: page content is not re-drawn.",
+            "mutating",
+            json!({
+                "type": "object",
+                "properties": {
+                    "relative_path": { "type": "string", "description": "Source PDF." },
+                    "output_relative_path": { "type": "string", "description": "New .pdf file (must not exist yet)." },
+                    "degrees": { "type": "integer", "enum": [90, 180, 270, -90], "description": "90 = clockwise, -90/270 = anticlockwise." },
+                    "pages": { "type": "string", "description": "e.g. \"2,5-7\" (default all pages)." }
+                },
+                "required": ["relative_path", "output_relative_path", "degrees"]
+            }),
+        ),
+        tool(
+            "split_pdf",
+            "Split one PDF into several NEW PDF files in a folder: every N pages (default every page) or by a list of page ranges (one file per range). Files are named like report_p01-03.pdf. Nothing is written if any target name already exists. The original is not changed.",
+            "mutating",
+            json!({
+                "type": "object",
+                "properties": {
+                    "relative_path": { "type": "string", "description": "Source PDF." },
+                    "output_folder": { "type": "string", "description": "Folder for the parts (created if missing). Empty = workspace root." },
+                    "every_n_pages": { "type": "integer", "description": "Pages per file (default 1)." },
+                    "ranges": { "type": "array", "items": { "type": "string" }, "description": "Instead of every_n_pages: one file per range, e.g. [\"1-3\", \"4-10\", \"11-\"]." }
+                },
+                "required": ["relative_path", "output_folder"]
+            }),
+        ),
+        tool(
+            "compress_pdf",
+            "Make a smaller COPY of a PDF (e.g. to email or upload). 'lossless' only packs the file better; 'balanced' (default) also re-saves big photos at up to 1600 px; 'strong' at up to 1100 px with lower quality. Text and drawings stay sharp. If no meaningfully smaller file is possible, nothing is written and the result says so.",
+            "mutating",
+            json!({
+                "type": "object",
+                "properties": {
+                    "relative_path": { "type": "string", "description": "Source PDF." },
+                    "output_relative_path": { "type": "string", "description": "New .pdf file (must not exist yet)." },
+                    "level": { "type": "string", "enum": ["lossless", "balanced", "strong"] }
+                },
+                "required": ["relative_path", "output_relative_path"]
+            }),
+        ),
+        tool(
             "extract_archive",
             "Extract a .zip archive that is inside the workspace into a folder (created if missing; default is the workspace root). If any entry has an unsafe path (.., absolute paths, drive letters, links) the WHOLE archive is rejected and nothing is extracted. Never overwrites existing files: if names clash, extract into a new folder.",
             "mutating",

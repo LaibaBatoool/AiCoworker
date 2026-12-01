@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 const MAX_INPUTS: usize = 50;
 const MAX_INPUT_BYTES: u64 = 100 * 1024 * 1024;
-const MAX_OUTPUT_PAGES: usize = 2000;
+pub(crate) const MAX_OUTPUT_PAGES: usize = 2000;
 const INHERITABLE: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
 
 #[derive(Serialize, Debug)]
@@ -30,7 +30,7 @@ pub struct PdfPagesResult {
     pub pages_per_input: Vec<usize>,
 }
 
-fn require_pdf(rel: &str) -> Result<(), String> {
+pub(crate) fn require_pdf(rel: &str) -> Result<(), String> {
     if rel.to_lowercase().ends_with(".pdf") {
         Ok(())
     } else {
@@ -38,7 +38,7 @@ fn require_pdf(rel: &str) -> Result<(), String> {
     }
 }
 
-fn load_pdf(ws: &Workspace, rel: &str) -> Result<(Document, PathBuf), String> {
+pub(crate) fn load_pdf(ws: &Workspace, rel: &str) -> Result<(Document, PathBuf), String> {
     require_pdf(rel)?;
     let path = ws.resolve(rel)?;
     let meta = fs::metadata(&path).map_err(|_| format!("'{}' does not exist.", rel))?;
@@ -58,7 +58,7 @@ fn load_pdf(ws: &Workspace, rel: &str) -> Result<(Document, PathBuf), String> {
     Ok((doc, path))
 }
 
-fn prepare_output(ws: &Workspace, rel: &str, inputs: &[PathBuf]) -> Result<PathBuf, String> {
+pub(crate) fn prepare_output(ws: &Workspace, rel: &str, inputs: &[PathBuf]) -> Result<PathBuf, String> {
     require_pdf(rel)?;
     let out = ws.resolve(rel)?;
     if out.exists() || inputs.iter().any(|p| p == &out) {
@@ -69,7 +69,7 @@ fn prepare_output(ws: &Workspace, rel: &str, inputs: &[PathBuf]) -> Result<PathB
 
 /// A page's own dictionary plus any attributes it inherits from its
 /// ancestors in the page tree (filled in only where the page lacks them).
-fn page_with_inherited(doc: &Document, page_id: ObjectId) -> Result<Dictionary, String> {
+pub(crate) fn page_with_inherited(doc: &Document, page_id: ObjectId) -> Result<Dictionary, String> {
     let mut dict = doc
         .get_dictionary(page_id)
         .map_err(|e| format!("Broken page object: {}", e))?
@@ -94,7 +94,7 @@ fn page_with_inherited(doc: &Document, page_id: ObjectId) -> Result<Dictionary, 
     Ok(dict)
 }
 
-fn save(doc: &mut Document, out: &PathBuf) -> Result<(), String> {
+pub(crate) fn save(doc: &mut Document, out: &PathBuf) -> Result<(), String> {
     doc.prune_objects();
     doc.renumber_objects();
     doc.save(out).map(|_| ()).map_err(|e| {
@@ -177,7 +177,7 @@ pub fn merge_pdfs(
 }
 
 /// Parses "1-3, 5, 8-" into page numbers (1-based), validated against `total`.
-fn parse_pages(spec: &str, total: u32) -> Result<BTreeSet<u32>, String> {
+pub(crate) fn parse_pages(spec: &str, total: u32) -> Result<BTreeSet<u32>, String> {
     let mut set = BTreeSet::new();
     let bad = |part: &str| format!("Invalid page range '{}'. Use e.g. \"1-3,5,8-\" (this PDF has {} pages).", part, total);
     for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {

@@ -44,7 +44,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     ("office", "Word/Excel/PowerPoint/PDF documents, spreadsheets and slide decks", &[
         "docx", "xlsx", "xls", "csv", "pdf", "pdfs", "excel", "spreadsheet", "spreadsheets",
         "word document", "word file", "word doc", "ms word", "microsoft word", "powerpoint",
-        "pptx", "slides", "slide deck", "presentation", "presentations",
+        "pptx", "slides", "slide deck", "presentation", "presentations", "watermark", "page numbers",
     ]),
     ("cleanup", "tidy folders: duplicate files, what takes space, rename many files with a pattern, sort files into subfolders", &[
         "duplicate", "duplicates", "identical", "same files", "taking space", "takes space", "disk space", "free space", "storage",
@@ -80,7 +80,7 @@ pub fn group_of(tool: &str) -> &'static str {
         return "connections";
     }
     match tool {
-        "create_docx" | "read_docx" | "edit_docx" | "create_xlsx" | "edit_xlsx" | "read_pptx" | "edit_pptx" | "create_pptx" | "read_spreadsheet" | "convert_to_pdf" | "merge_pdfs" | "extract_pdf_pages" => "office",
+        "create_docx" | "read_docx" | "edit_docx" | "create_xlsx" | "edit_xlsx" | "read_pptx" | "edit_pptx" | "create_pptx" | "read_spreadsheet" | "convert_to_pdf" | "merge_pdfs" | "extract_pdf_pages" | "create_pdf" | "stamp_pdf" | "rotate_pdf_pages" | "split_pdf" | "compress_pdf" => "office",
         "analyze_data" | "make_chart" => "data",
         "find_duplicates" | "folder_sizes" | "bulk_rename" | "organize_files" => "cleanup",
         "fetch_url" => "web",

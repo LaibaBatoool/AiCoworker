@@ -390,3 +390,25 @@
 .lr-bucket { border: 1px solid var(--lr-line, #2c2c2c); border-radius: 9px; padding: 7px 10px; font-size: 12.5px; }
 .lr-bucket-name { font-weight: 600; margin-bottom: 4px; }
 .lr-bucket-file { opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+
+/* ---------- PDF tools ---------- */
+.lr-pdf-row { display: flex; gap: 22px; margin: 10px 0 12px; padding: 10px 14px; align-items: center; }
+.lr-pdf-col { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; }
+.lr-pdf-slot { width: 124px; height: 124px; display: flex; align-items: center; justify-content: center; }
+.lr-pdf-note { font-size: 12.5px; margin-top: 6px; }
+.lr-pdf-page { position: relative; flex: none; width: 92px; height: 124px; border-radius: 4px; background: #f7f6fb; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); overflow: hidden; transition: transform 0.6s ease; }
+.lr-pdf-lines { padding: 12px 10px; display: flex; flex-direction: column; gap: 6px; }
+.lr-pdf-lines i { display: block; height: 4px; border-radius: 2px; background: #d9d5ea; }
+.lr-pdf-lines i:first-child { width: 60%; height: 6px; background: #8b7fd0; }
+.lr-pdf-lines i:nth-child(3) { width: 80%; }
+.lr-pdf-mark { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(-53deg); white-space: nowrap; font-weight: 800; font-size: 13px; letter-spacing: 0.04em; color: rgba(140, 26, 31, 0.3); }
+.lr-pdf-num { position: absolute; font-size: 6.5px; color: #555; white-space: nowrap; }
+.lr-pdf-num.bottom { bottom: 5px; }
+.lr-pdf-num.top { top: 5px; }
+.lr-pdf-num.center { left: 50%; transform: translateX(-50%); }
+.lr-pdf-num.left { left: 7px; }
+.lr-pdf-num.right { right: 7px; }
+.lr-pdf-outline { border-left: 2px solid var(--lr-violet); padding: 2px 0 2px 10px; margin: 8px 0; font-size: 12.5px; display: flex; flex-direction: column; gap: 3px; }
+.lr-pdf-outline .h1 { font-weight: 700; font-size: 13.5px; }
+.lr-pdf-outline .h2 { padding-left: 10px; font-weight: 600; }
+.lr-pdf-outline .h3 { padding-left: 20px; opacity: 0.85; }

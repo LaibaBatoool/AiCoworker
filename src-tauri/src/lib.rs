@@ -394,6 +394,49 @@ fn organize_files_tool(workspace_root: String, args: serde_json::Value, confirme
     result
 }
 
+/// Mutating: the five PDF tools in tools/pdf_tools.rs. Each writes NEW
+/// file(s) only; the source PDF is never changed.
+fn pdf_tool(workspace_root: String, tool: &str, args: serde_json::Value, confirmed: bool) -> Result<serde_json::Value, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let from = if tool == "create_pdf" { s("source_relative_path") } else { s("relative_path") };
+    let to = if tool == "split_pdf" { format!("{}/", s("output_folder")) } else { s("output_relative_path") };
+    let action = format!("{}: {} -> {}", tool, if from.is_empty() { "(text)".to_string() } else { from }, to);
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    snapshot_before(&ws, &action);
+    let result = tools::pdf_tools::run_json(&ws, tool, &args);
+    log_action(&ws, &PermissionTier::Mutating, &action, result.is_ok(), &match &result {
+        Ok(v) => v.to_string().chars().take(400).collect::<String>(),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
+#[tauri::command]
+fn create_pdf_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<serde_json::Value, String> {
+    pdf_tool(workspace_root, "create_pdf", args, confirmed)
+}
+
+#[tauri::command]
+fn stamp_pdf_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<serde_json::Value, String> {
+    pdf_tool(workspace_root, "stamp_pdf", args, confirmed)
+}
+
+#[tauri::command]
+fn rotate_pdf_pages_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<serde_json::Value, String> {
+    pdf_tool(workspace_root, "rotate_pdf_pages", args, confirmed)
+}
+
+#[tauri::command]
+fn split_pdf_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<serde_json::Value, String> {
+    pdf_tool(workspace_root, "split_pdf", args, confirmed)
+}
+
+#[tauri::command]
+fn compress_pdf_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<serde_json::Value, String> {
+    pdf_tool(workspace_root, "compress_pdf", args, confirmed)
+}
+
 /// Safe: answers a question about a CSV/spreadsheet table (no code is run).
 #[tauri::command]
 fn analyze_data_tool(workspace_root: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -1429,6 +1472,11 @@ pub fn run() {
             create_archive_tool,
             merge_pdfs_tool,
             extract_pdf_pages_tool,
+            create_pdf_tool,
+            stamp_pdf_tool,
+            rotate_pdf_pages_tool,
+            split_pdf_tool,
+            compress_pdf_tool,
             open_in_default_app_tool,
             system_info_tool,
             list_processes_tool,

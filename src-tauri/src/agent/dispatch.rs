@@ -123,7 +123,11 @@ pub fn dispatch_tool_call(
         "find_duplicates" => crate::find_duplicates_tool(ws, args.clone()),
         "folder_sizes" => crate::folder_sizes_tool(ws, args.clone()),
         "bulk_rename" => crate::bulk_rename_tool(ws, args.clone(), confirmed),
-        "organize_files" => crate::organize_files_tool(ws, args.clone(), confirmed),
+        "create_pdf" => crate::create_pdf_tool(ws, args.clone(), confirmed),
+        "stamp_pdf" => crate::stamp_pdf_tool(ws, args.clone(), confirmed),
+        "rotate_pdf_pages" => crate::rotate_pdf_pages_tool(ws, args.clone(), confirmed),
+        "split_pdf" => crate::split_pdf_tool(ws, args.clone(), confirmed),
+        "compress_pdf" => crate::compress_pdf_tool(ws, args.clone(), confirmed),
         "make_chart" => crate::make_chart_tool(ws, args.clone(), confirmed),
         "extract_archive" => crate::extract_archive_tool(
             ws,
