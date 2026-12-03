@@ -25,6 +25,7 @@ pub mod archive;
 pub mod read_spreadsheet;
 pub mod pdf_pages;
 pub mod pdf_tools;
+pub mod web_search;
 pub mod open_file;
 pub mod desktop;
 pub mod images;

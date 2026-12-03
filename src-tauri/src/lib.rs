@@ -185,6 +185,32 @@ fn fetch_url_tool(
     }
 }
 
+/// Privileged: web search. The search words leave the PC, so: argument
+/// check -> egress check (no workspace secrets / app keys in the query or
+/// domain lists) -> user confirmation -> search -> audit log.
+#[tauri::command]
+fn web_search_tool(
+    workspace_root: String,
+    args: serde_json::Value,
+    confirmed: bool,
+) -> Result<tools::web_search::WebSearchResult, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let req = tools::web_search::build_request(&args)?;
+    let outgoing = format!("{} {} {}", req.query, req.include_domains.join(" "), req.exclude_domains.join(" "));
+    if let Err(e) = crate::egress::check_outgoing_text(ws.root(), "the web search service", &outgoing) {
+        log_action(&ws, &PermissionTier::Privileged, "web_search: [egress blocked]", false, &e);
+        return Err(e);
+    }
+    let action = format!("web_search: {}", req.query);
+    checkpoint(&PermissionTier::Privileged, &action, confirmed)?;
+    let result = tools::web_search::web_search(&req);
+    log_action(&ws, &PermissionTier::Privileged, &action, result.is_ok(), &match &result {
+        Ok(r) => format!("{} result(s) from {}", r.results.len(), r.provider),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
 #[tauri::command]
 fn create_docx_tool(
     workspace_root: String,
@@ -1454,6 +1480,7 @@ pub fn run() {
             git_status_tool,
             git_log_tool,
             fetch_url_tool,
+            web_search_tool,
             create_docx_tool,
             read_docx_tool,
             edit_docx_tool,

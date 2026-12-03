@@ -149,6 +149,7 @@ function describe(name: string, a: any): string {
     case "move_rename": return `Moving ${norm(a?.from_relative_path)} → ${norm(a?.to_relative_path)}`;
     case "execute_command": return `Running: ${a?.command ?? ""}`;
     case "fetch_url": return `Opening ${a?.url ?? "a web page"}`;
+    case "web_search": return `Searching the web for “${a?.query ?? ""}”`;
     case "convert_to_pdf": return `Converting ${p} to PDF`;
     case "create_pdf": return `Making PDF ${norm(a?.output_relative_path)}${a?.source_relative_path ? ` from ${norm(a.source_relative_path)}` : ""}`;
     case "stamp_pdf": return `Adding ${[a?.page_numbers ? "page numbers" : "", a?.watermark ? `“${a.watermark}” watermark` : ""].filter(Boolean).join(" and ") || "a stamp"} to ${p}`;
@@ -195,7 +196,7 @@ function icon(name: string): string {
     write_file: "✍️", edit_file: "🩹", read_file: "📖", create_docx: "📝", read_docx: "📘", edit_docx: "✏️", create_xlsx: "📊", edit_xlsx: "🧮", create_pptx: "📽️", read_pptx: "📽️", edit_pptx: "🎞️",
     read_spreadsheet: "📊", analyze_data: "🧮", make_chart: "📈", find_duplicates: "👯", folder_sizes: "💽", bulk_rename: "🏷️", organize_files: "🗂️", list_directory: "📂", search_files: "🔎", get_file_metadata: "ℹ️",
     create_directory: "📁", delete_file: "🗑️", move_rename: "↪️", execute_command: "⌨️",
-    fetch_url: "🌐", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
+    fetch_url: "🌐", web_search: "🔎", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
   };
   return m[name] ?? "🛠️";
 }
@@ -706,6 +707,50 @@ function BrowserStage({ url, card }: { url: string; card: Card }) {
   );
 }
 
+// web_search: a search box and the result list (titles, sites, snippets)
+function searchHits(preview: string): { hits: { title: string; url: string; snippet: string; published?: string }[]; provider: string } {
+  try {
+    const r = JSON.parse(preview);
+    return { hits: Array.isArray(r.results) ? r.results : [], provider: String(r.provider ?? "") };
+  } catch {
+    // the Live preview is clipped at 4,000 characters: recover the complete hits
+    const str = (s: string | undefined) => { try { return s === undefined ? "" : JSON.parse(`"${s}"`); } catch { return s ?? ""; } };
+    const re = /"title":"((?:[^"\\]|\\.)*)","url":"((?:[^"\\]|\\.)*)"(?:,"snippet":"((?:[^"\\]|\\.)*)")?/g;
+    return { hits: [...preview.matchAll(re)].map((m) => ({ title: str(m[1]), url: str(m[2]), snippet: str(m[3]) })), provider: (preview.match(/"provider":"([^"]*)"/) || [])[1] ?? "" };
+  }
+}
+
+function SearchStage({ card }: { card: Card }) {
+  const a = card.args ?? {};
+  const { hits, provider } = card.status === "ok" ? searchHits(card.preview) : { hits: [], provider: "" };
+  const site = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
+  const chips = [a.topic === "news" ? "news" : "", a.time_range ? `past ${a.time_range}` : "", ...(Array.isArray(a.include_domains) ? a.include_domains.map((d: string) => `only ${d}`) : []), ...(Array.isArray(a.exclude_domains) ? a.exclude_domains.map((d: string) => `not ${d}`) : [])].filter(Boolean);
+  return (
+    <div className="lr-read lr-search">
+      <div className="lr-search-box"><span>🔎</span><span className="lr-search-q">{String(a.query ?? "")}</span>{card.status === "running" && <span className="lr-search-spin" />}</div>
+      {chips.length > 0 && <div className="lr-search-chips">{chips.map((c) => <span key={c} className="lr-chip">{c}</span>)}</div>}
+      {card.status === "waiting" && <div className="lr-amber">⏸ waiting for your approval — the search words will be sent to the search service</div>}
+      {card.status === "error" && <div className="lr-card-err">{card.preview.slice(0, 300)}</div>}
+      {card.status === "declined" && <div className="lr-muted">You declined — nothing was searched.</div>}
+      {card.status === "ok" && (
+        <>
+          <div className="lr-search-meta">{hits.length} result{hits.length === 1 ? "" : "s"}{provider ? ` · ${provider}` : ""} · text from websites, treated as untrusted</div>
+          <ol className="lr-search-list">
+            {hits.map((h, i) => (
+              <li key={h.url + i} className="lr-block" style={{ animationDelay: `${Math.min(i, 10) * 70}ms` }}>
+                <div className="lr-search-site">{site(h.url)}{h.published ? ` · ${h.published}` : ""}</div>
+                <div className="lr-search-title">{h.title}</div>
+                {h.snippet && <div className="lr-search-snip">{h.snippet}</div>}
+              </li>
+            ))}
+          </ol>
+          {hits.length === 0 && <div className="lr-muted">No results.</div>}
+        </>
+      )}
+    </div>
+  );
+}
+
 function ReadStage({ card }: { card: Card }) {
   return (
     <div className={`lr-read ${card.status === "running" ? "lr-scanning" : ""}`}>
@@ -996,6 +1041,7 @@ function Stage({ card, root }: { card: Card; root: string }) {
     case "edit_docx": return <DocEditStage key={card.id} card={card} />;
     case "execute_command": return <TerminalStage key={card.id} command={String(a.command ?? "")} card={card} />;
     case "fetch_url": return <BrowserStage url={String(a.url ?? "")} card={card} />;
+    case "web_search": return <SearchStage key={card.id} card={card} />;
     case "delete_file":
       return (
         <div className={`lr-delete ${card.status === "ok" ? "lr-shred" : ""}`}>

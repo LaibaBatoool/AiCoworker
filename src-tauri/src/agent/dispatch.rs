@@ -218,6 +218,7 @@ pub fn dispatch_tool_call(
         .and_then(to_value),
         "remove_photo_location" => crate::remove_photo_location_tool(ws, get_str(args, "relative_path")?, confirmed).and_then(to_value),
         "fetch_url" => crate::fetch_url_tool(ws, get_str(args, "url")?, confirmed).and_then(to_value),
+        "web_search" => crate::web_search_tool(ws, args.clone(), confirmed).and_then(to_value),
         "list_snapshots" => crate::list_snapshots_tool(ws).and_then(to_value),
         "write_file" => crate::write_file_tool(ws, get_str(args, "relative_path")?, get_str(args, "content")?, confirmed).and_then(to_value),
         "edit_file" => crate::edit_file_tool(

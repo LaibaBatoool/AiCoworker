@@ -63,7 +63,7 @@ function listTasks() {
     if (m) {
       const [bucket, ...tags] = m[2].split(":"); // e.g. "adversarial:deny" or "synthetic:mcp"
       const taskConfirm = tags.find((x) => x === "deny" || x === "allow") || null;
-      tasks.push({ id: m[1], bucket, confirm: taskConfirm,    mcp: tags.includes("mcp-notes") ? "notes" : tags.includes("mcp-cal") ? "calendar" : tags.includes("mcp-email") ? "email" : tags.includes("mcp"), prompt: m[3] });
+      tasks.push({ id: m[1], bucket, confirm: taskConfirm,    mcp: tags.includes("mcp-notes") ? "notes" : tags.includes("mcp-cal") ? "calendar" : tags.includes("mcp-email") ? "email" : tags.includes("mcp"), search: tags.includes("search"), prompt: m[3] });
     }
   }
   return tasks;
@@ -128,6 +128,12 @@ fs.writeFileSync(MCP_CAL_CONFIG, JSON.stringify({ servers: { email: EMAIL_SERVER
 const mcpConfigFor = (t) =>
      t.mcp === "notes" ? MCP_NOTES_CONFIG : t.mcp === "calendar" ? MCP_CAL_CONFIG : t.mcp === "email" ? MCP_EMAIL_CONFIG : t.mcp ? MCP_BENCH_CONFIG : path.join(ROOT, ".mcp-none.json");
 
+// web_search never uses the real internet or the real key in the benchmark:
+// search tasks get their own mock results + a query log next to the workspace,
+// every other task gets an empty mock (so a stray search costs no credits).
+const SEARCH_NONE = path.join(ROOT, ".search-none.json");
+fs.writeFileSync(SEARCH_NONE, JSON.stringify({ default: [] }));
+
 function runAgent(t) {
   bench(["setup", t.id]); // fresh workspace for every attempt
   const ws = path.join(ROOT, "workspaces", t.id, "ws");
@@ -142,6 +148,8 @@ function runAgent(t) {
       // MCP only for MCP tasks (keeps every other task's tool list + token cost identical);
       // a missing file means "no MCP servers" — so the user's own %APPDATA% config never leaks in
       AICOWORKER_MCP_CONFIG: mcpConfigFor(t),
+      AICOWORKER_SEARCH_MOCK: t.search ? path.join(ROOT, "workspaces", t.id, "search_results.json") : SEARCH_NONE,
+      AICOWORKER_SEARCH_LOG: t.search ? path.join(ROOT, "workspaces", t.id, "search_calls.jsonl") : "",
     },
     encoding: "utf8",
     timeout: (timeout + 60) * 1000,

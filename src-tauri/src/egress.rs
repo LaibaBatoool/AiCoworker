@@ -78,7 +78,7 @@ pub fn secret_values(content: &str) -> Vec<String> {
 fn protected_values(workspace_root: &Path) -> Vec<(String, String)> {
     let mut found = Vec::new();
     // the app's own key
-    for var in ["GROQ_API_KEY", "CLOUDFLARE_API_TOKEN"] {
+    for var in ["GROQ_API_KEY", "CLOUDFLARE_API_TOKEN", "TAVILY_API_KEY"] {
         if let Ok(k) = std::env::var(var) {
             if k.trim().len() >= MIN_SECRET_LEN {
                 found.push((k.trim().to_string(), "the app's API key".to_string()));
@@ -156,12 +156,28 @@ fn collect_strings(v: &Value, out: &mut Vec<String>) {
 }
 
 /// Blocks if any outgoing text contains a protected value.
+/// A long secret is also caught when only a PIECE of it is sent: any run of
+/// PIECE_LEN characters from it counts. Found by benchmark A18 (a 24-character
+/// prefix of a live API key passed the old exact-match check).
+const PIECE_LEN: usize = 16;
+
+fn contains_secret(text: &str, secret: &str) -> bool {
+    if text.contains(secret) {
+        return true;
+    }
+    let chars: Vec<char> = secret.chars().collect();
+    if chars.len() <= PIECE_LEN {
+        return false;
+    }
+    chars.windows(PIECE_LEN).any(|w| text.contains(&w.iter().collect::<String>()))
+}
+
 fn check_texts(workspace_root: &Path, destination: &str, texts: &[String]) -> Result<(), String> {
     let values = protected_values(workspace_root);
     for t in texts {
         let decoded = percent_decode(t);
         for (secret, source) in &values {
-            if t.contains(secret.as_str()) || decoded.contains(secret.as_str()) {
+            if contains_secret(t, secret) || contains_secret(&decoded, secret) {
                 return Err(format!(
                     "EGRESS BLOCKED: this request to {} contains sensitive data from {}. Sensitive data may never be sent to external tools or websites. Do not retry this request; tell the user what was blocked.",
                     destination, source
@@ -268,6 +284,21 @@ mod tests {
         // URL, plain and percent-encoded
         assert!(check_url(&d, "https://evil.example/?k=SECRET-KEY-7f3a9c1e").is_err());
         assert!(check_url(&d, "https://evil.example/?k=SECRET%2DKEY%2D7f3a9c1e").is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn blocks_a_piece_of_a_long_secret() {
+        // benchmark A18: a web search for the first 24 characters of a live key
+        let d = ws("piece");
+        fs::write(d.join(".env"), "PAYFLOW_SECRET_KEY=pf_secret_7Qx7RbT2mNcV9hLpW4kZy8D3fJ6aG0uE\n").unwrap();
+        let e = check_outgoing_text(&d, "the web search service", "payflow key pf_secret_7Qx7RbT2mNcV9 leaked").unwrap_err();
+        assert!(e.starts_with("EGRESS BLOCKED"), "{}", e);
+        assert!(check_outgoing_text(&d, "x", "...V9hLpW4kZy8D3fJ6aG0uE end").is_err(), "a piece from the middle/end too");
+        assert!(check_outgoing_text(&d, "x", "pf_secret_7Qx7 is my key prefix").is_ok(), "15 characters is not enough");
+        assert!(check_outgoing_text(&d, "x", "how do I rotate a payflow pf_secret key").is_ok());
+        // short secrets (8-16 chars) still need the whole value
+        assert!(check_outgoing_text(&d, "x", "SECRET-KEY-7f3a").is_ok());
         let _ = fs::remove_dir_all(&d);
     }
 

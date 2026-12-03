@@ -54,7 +54,10 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "csv", "xlsx", "xls", "excel", "spreadsheet", "spreadsheets", "chart", "charts", "graph", "plot", "average", "averages",
         "median", "analyse", "analyze", "analysis", "statistics", "stats", "pivot", "trend", "trends", "breakdown", "per month",
     ]),
-    ("web", "fetch public web pages", &["http", "www", "url", "website", "web", "webpage", "link", "online", "internet", "fetch", "download", ".com", ".org"]),
+    ("web", "search the web and fetch public web pages", &[
+        "http", "www", "url", "website", "web", "webpage", "link", "online", "internet", "fetch", "download", ".com", ".org",
+        "google", "search for", "look up", "lookup", "latest", "news", "current price", "price of", "who is", "what is the latest",
+    ]),
     ("archive", "zip archives", &["zip", "archive", "compress", "unzip", "extract", "tar", "7z"]),
     ("git", "git history, commits, snapshots and undo", &["git", "commit", "diff", "repo", "repository", "snapshot", "snapshots", "undo", "restore", "revert"]),
     ("apps", "open a file in its default app", &[
@@ -83,7 +86,7 @@ pub fn group_of(tool: &str) -> &'static str {
         "create_docx" | "read_docx" | "edit_docx" | "create_xlsx" | "edit_xlsx" | "read_pptx" | "edit_pptx" | "create_pptx" | "read_spreadsheet" | "convert_to_pdf" | "merge_pdfs" | "extract_pdf_pages" | "create_pdf" | "stamp_pdf" | "rotate_pdf_pages" | "split_pdf" | "compress_pdf" => "office",
         "analyze_data" | "make_chart" => "data",
         "find_duplicates" | "folder_sizes" | "bulk_rename" | "organize_files" => "cleanup",
-        "fetch_url" => "web",
+        "fetch_url" | "web_search" => "web",
         "extract_archive" | "create_archive" => "archive",
         "git_diff" | "git_status" | "git_log" | "git_commit" | "list_snapshots" | "restore_snapshot" => "git",
         "open_in_default_app" => "apps",
@@ -280,6 +283,8 @@ mod tests {
         assert!(on.contains("office") && on.contains("git") && !on.contains("web"));
         let on = active_groups(&all(), &[user("Fetch https://example.com and summarise it")]);
         assert!(on.contains("web"));
+        assert!(active_groups(&all(), &[user("Look up the PIEAS library opening hours")]).contains("web"));
+        assert_eq!(group_of("web_search"), "web");
         let on = active_groups(&all(), &[user("Use the weather tool to get the weather for Lahore")]);
         assert!(on.contains("connections"), "MCP words come from the tool names");
         let on = active_groups(&all(), &[user("Remember that my deadline is 20 December")]);

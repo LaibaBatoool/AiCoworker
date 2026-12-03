@@ -12,6 +12,7 @@ benchmark/workspaces/
 node_modules/
 benchmark/.mcp-bench.json
 benchmark/.mcp-none.json
+benchmark/.search-none.json
 
 benchmark/ollama/
 benchmark/runs-before-v0.8.json
