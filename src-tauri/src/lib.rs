@@ -718,6 +718,34 @@ fn clipboard_write_tool(workspace_root: String, text: String, confirmed: bool) -
     result
 }
 
+// ---- Windows settings (tools/win_settings.rs) ----
+
+#[tauri::command]
+fn get_settings_tool(workspace_root: String) -> Result<serde_json::Value, String> {
+    let _ws = Workspace::new(&workspace_root)?;
+    tools::win_settings::get_settings()
+}
+
+/// Mutating: one whitelisted setting. Values are checked before the
+/// checkpoint, so a refused setting (firewall…) never even asks the user.
+#[tauri::command]
+fn change_setting_tool(
+    workspace_root: String,
+    args: serde_json::Value,
+    confirmed: bool,
+) -> Result<tools::win_settings::ChangeResult, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let change = tools::win_settings::parse_change(&args)?;
+    let action = format!("change_setting: {}", tools::win_settings::describe(&change));
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    let result = tools::win_settings::change_setting(&change);
+    log_action(&ws, &PermissionTier::Mutating, &action, result.is_ok(), &match &result {
+        Ok(r) => format!("{} -> {}", r.previous, r.now),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
 #[tauri::command]
 fn take_screenshot_tool(workspace_root: String, delay_seconds: u32, confirmed: bool) -> Result<ScreenshotResult, String> {
     let ws = Workspace::new(&workspace_root)?;
@@ -1512,6 +1540,8 @@ pub fn run() {
             clipboard_read_tool,
             clipboard_write_tool,
             take_screenshot_tool,
+            get_settings_tool,
+            change_setting_tool,
             image_info_tool,
             read_image_text_tool,
             describe_image_tool,

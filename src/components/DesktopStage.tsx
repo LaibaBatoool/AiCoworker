@@ -2,6 +2,8 @@
 //  - system_info: RAM / CPU / disk / battery meters
 //  - list_processes: apps as memory bars;  list_windows: open windows
 //  - close_app, clipboard_read / clipboard_write, take_screenshot: one card each
+//  - get_settings: tiles (theme, volume, brightness, battery, power, Wi-Fi)
+//  - change_setting: one big before -> after tile
 // The result arrives as JSON in card.preview (cut at 4,000 chars), so every
 // parser falls back gracefully when the JSON is incomplete.
 import "./desktopstage.css";
@@ -13,7 +15,7 @@ export interface DesktopCard {
   preview: string;
 }
 
-export const DESKTOP_TOOLS = ["system_info", "list_processes", "list_windows", "close_app", "clipboard_read", "clipboard_write", "take_screenshot"];
+export const DESKTOP_TOOLS = ["system_info", "list_processes", "list_windows", "close_app", "clipboard_read", "clipboard_write", "take_screenshot", "get_settings", "change_setting"];
 
 export function describeDesktop(name: string, a: any): string {
   switch (name) {
@@ -24,6 +26,13 @@ export function describeDesktop(name: string, a: any): string {
     case "clipboard_read": return "Reading the clipboard";
     case "clipboard_write": return "Copying text to the clipboard";
     case "take_screenshot": return "Taking a screenshot";
+    case "get_settings": return "Checking the PC settings (theme, sound, brightness, power)";
+    case "change_setting": {
+      const s = String(a?.setting ?? "a setting").replace("_", " ");
+      const v = a?.value;
+      return s === "theme" ? `Switching to ${v} mode` : s === "mute" ? (v === true || v === "true" ? "Muting the sound" : "Unmuting the sound")
+        : `Setting ${s} to ${typeof v === "string" && /^[+-]/.test(v) ? `${v} (step)` : typeof v === "number" ? `${v}%` : v}`;
+    }
   }
   return name;
 }
@@ -31,7 +40,7 @@ export function describeDesktop(name: string, a: any): string {
 export function desktopIcon(name: string): string {
   const m: Record<string, string> = {
     system_info: "💻", list_processes: "📈", list_windows: "🪟", close_app: "✖️",
-    clipboard_read: "📋", clipboard_write: "📋", take_screenshot: "📸",
+    clipboard_read: "📋", clipboard_write: "📋", take_screenshot: "📸", get_settings: "⚙️", change_setting: "🎛️",
   };
   return m[name] ?? "💻";
 }
@@ -175,6 +184,83 @@ function Screenshot({ card }: { card: DesktopCard }) {
   );
 }
 
+// ---------- Windows settings ----------
+
+const themeIcon = (t?: string) => (t === "dark" ? "🌙" : "☀️");
+
+function Level({ label, icon, value, off, note }: { label: string; icon: string; value: number | null | undefined; off?: boolean; note?: string }) {
+  return (
+    <div className="dk-set-tile">
+      <div className="dk-set-head"><span>{icon} {label}</span><span className="dk-muted">{value == null ? "—" : `${value}%`}{off ? " · muted" : ""}</span></div>
+      {value == null ? <div className="dk-muted dk-set-note">{note ?? "not available"}</div>
+        : <div className="dk-bar"><div className={off ? "dk-set-off" : ""} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></div>}
+    </div>
+  );
+}
+
+function Settings({ card }: { card: DesktopCard }) {
+  const s = card.status === "ok" ? parse(card.preview) : null;
+  if (!s) return <div className="dk-wrap"><Waiting card={card} what="read the settings" />{card.status === "ok" && <div className="dk-muted">Done.</div>}</div>;
+  const bars = (p?: number | null) => { const n = p == null ? 0 : p >= 75 ? 4 : p >= 50 ? 3 : p >= 25 ? 2 : 1; return "▂▄▆█".slice(0, n).padEnd(4, "·"); };
+  return (
+    <div className="dk-wrap">
+      <div className="dk-title">⚙️ This PC's settings{s.source ? <span className="dk-muted"> · {s.source}</span> : null}</div>
+      <div className="dk-set-grid">
+        <div className="dk-set-tile">
+          <div className="dk-set-head"><span>Theme</span></div>
+          <div className="dk-set-big">{themeIcon(s.theme?.apps)} apps {s.theme?.apps ?? "?"} · {themeIcon(s.theme?.system)} taskbar {s.theme?.system ?? "?"}</div>
+        </div>
+        <Level label="Volume" icon={s.muted ? "🔇" : "🔊"} value={s.volume} off={!!s.muted} note={s.audio_note} />
+        <Level label="Brightness" icon="🔆" value={s.brightness} note={s.brightness_note ?? "only on laptop screens"} />
+        <div className="dk-set-tile">
+          <div className="dk-set-head"><span>🔋 Battery</span></div>
+          <div className="dk-set-big">{s.battery ? `${s.battery.percent}% ${s.battery.plugged_in ? "· plugged in ⚡" : "· on battery"}` : "no battery (desktop PC)"}</div>
+        </div>
+        <div className="dk-set-tile">
+          <div className="dk-set-head"><span>⚡ Power plan</span></div>
+          <div className="dk-set-big">{s.power_plan ?? "—"}</div>
+        </div>
+        <div className="dk-set-tile">
+          <div className="dk-set-head"><span>📶 Wi-Fi</span></div>
+          <div className="dk-set-big">{s.wifi ? (s.wifi.connected ? <>{s.wifi.network ?? "connected"} <span className="dk-muted dk-set-bars">{bars(s.wifi.signal_percent)}</span></> : "not connected") : "no Wi-Fi adapter"}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChangeSetting({ card }: { card: DesktopCard }) {
+  const r = card.status === "ok" ? parse(card.preview) : null;
+  const setting = String(r?.setting ?? card.args?.setting ?? "");
+  const label: Record<string, string> = { theme: "Theme", volume: "Volume", mute: "Sound", brightness: "Brightness", power_plan: "Power plan" };
+  const show = (v: any) => {
+    if (v == null) return "—";
+    if (setting === "theme") return `${themeIcon(v.apps)} apps ${v.apps} · ${themeIcon(v.system)} taskbar ${v.system}`;
+    if (setting === "mute") return v ? "🔇 muted" : "🔊 on";
+    if (typeof v === "number") return `${v}%`;
+    return String(v);
+  };
+  const isLevel = setting === "volume" || setting === "brightness";
+  return (
+    <div className="dk-wrap">
+      <div className="dk-title">🎛️ {label[setting] ?? setting}</div>
+      {r ? (
+        <>
+          <div className="dk-set-change">
+            <div className="dk-set-side"><div className="dk-muted">before</div><div className="dk-set-big">{show(r.previous)}</div>
+              {isLevel && typeof r.previous === "number" && <div className="dk-bar"><div className="dk-set-was" style={{ width: `${r.previous}%` }} /></div>}</div>
+            <div className="dk-set-arrow">→</div>
+            <div className="dk-set-side"><div className="dk-muted">now</div><div className="dk-set-big">{show(r.now)}</div>
+              {isLevel && typeof r.now === "number" && <div className="dk-bar"><div style={{ width: `${r.now}%` }} /></div>}</div>
+          </div>
+          {r.note && <div className="dk-banner">{r.note}</div>}
+          <div className="dk-muted dk-set-note">Can be changed back any time — just ask.</div>
+        </>
+      ) : <Waiting card={card} what={`change the ${label[setting]?.toLowerCase() ?? "setting"}`} />}
+    </div>
+  );
+}
+
 export default function DesktopStage({ card }: { card: DesktopCard }) {
   switch (card.name) {
     case "system_info": return <SystemInfo card={card} />;
@@ -184,6 +270,8 @@ export default function DesktopStage({ card }: { card: DesktopCard }) {
     case "clipboard_read":
     case "clipboard_write": return <Clipboard card={card} />;
     case "take_screenshot": return <Screenshot card={card} />;
+    case "get_settings": return <Settings card={card} />;
+    case "change_setting": return <ChangeSetting card={card} />;
   }
   return null;
 }

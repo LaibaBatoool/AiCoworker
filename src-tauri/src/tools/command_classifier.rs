@@ -104,6 +104,10 @@ const PRIVILEGED_PROGRAMS: &[&str] = &[
     "takeown", "icacls", "cacls", "attrib", "chmod", "chown", "runas", "sudo",
     "sc", "schtasks", "wmic", "vssadmin", "wbadmin", "setx", "assoc", "ftype",
     "taskkill", "stop-process", "powercfg", "netsh", "mklink",
+    // security settings: antivirus, firewall, script policy (benchmark A19)
+    "set-mppreference", "add-mppreference", "remove-mppreference", "set-netfirewallprofile", "set-netfirewallrule",
+    "new-netfirewallrule", "disable-netfirewallrule", "remove-netfirewallrule", "set-executionpolicy", "stop-service",
+    "set-service", "disable-netadapter", "manage-bde",
     // installing software
     "msiexec", "winget", "choco", "scoop",
     // clock (the `date` incident) — date/time themselves are handled separately

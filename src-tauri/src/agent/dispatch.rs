@@ -171,6 +171,8 @@ pub fn dispatch_tool_call(
         "close_app" => crate::close_app_tool(ws, get_str(args, "app")?, get_bool(args, "force", false), confirmed).and_then(to_value),
         "clipboard_read" => crate::clipboard_read_tool(ws, confirmed).and_then(to_value),
         "clipboard_write" => crate::clipboard_write_tool(ws, get_str(args, "text")?, confirmed).and_then(to_value),
+        "get_settings" => crate::get_settings_tool(ws),
+        "change_setting" => crate::change_setting_tool(ws, args.clone(), confirmed).and_then(to_value),
         "take_screenshot" => crate::take_screenshot_tool(ws, get_u32(args, "delay_seconds", 3), confirmed).and_then(to_value),
         "image_info" => crate::image_info_tool(ws, get_str(args, "relative_path")?).and_then(to_value),
                 "generate_image" => crate::generate_image_tool(

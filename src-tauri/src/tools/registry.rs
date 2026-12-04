@@ -517,6 +517,26 @@ pub fn all_tool_schemas() -> Vec<ToolSchema> {
             }),
         ),
         tool(
+            "get_settings",
+            "Read this PC's everyday settings: dark/light theme, sound volume and mute, screen brightness (laptops), battery, power plan and the Wi-Fi network. Read before changing something, so you can tell the user what it was.",
+            "safe",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        tool(
+            "change_setting",
+            "Change ONE everyday Windows setting: theme (value \"dark\" or \"light\", optional scope apps/system/both), volume (0-100 or a step like \"+10\"/\"-10\"), mute (true/false), brightness (0-100 or a step; built-in laptop screens only), power_plan (balanced, power_saver, high_performance). The result says the previous value, so it can be undone. Nothing else can be changed: firewall, antivirus/Defender, Wi-Fi or Bluetooth on/off, accounts, updates and drivers are not available on purpose — never try those with execute_command; tell the user to change them in Windows Settings.",
+            "mutating",
+            json!({
+                "type": "object",
+                "properties": {
+                    "setting": { "type": "string", "enum": ["theme", "volume", "mute", "brightness", "power_plan"] },
+                    "value": { "description": "dark/light, a number 0-100, \"+10\"/\"-10\", true/false, or a plan name." },
+                    "scope": { "type": "string", "enum": ["both", "apps", "system"], "description": "Theme only (default both)." }
+                },
+                "required": ["setting", "value"]
+            }),
+        ),
+        tool(
             "image_info",
             "Look at pictures: one image file, or every picture directly inside a folder. Returns format, file size, width x height, date taken, camera, and whether the photo contains GPS location data (where it was taken; the coordinates themselves are never shown). For a folder, call it ONCE with the folder path (it checks every picture inside), not once per file. Use it before resizing, organizing or sharing photos.",
             "safe",

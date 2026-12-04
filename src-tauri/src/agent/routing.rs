@@ -68,6 +68,11 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "screen", "screenshot", "clipboard", "copied", "paste", "window", "windows", "running", "process", "processes",
         "close", "quit", "ram", "cpu", "disk space", "storage", "battery", "slow", "laptop", "computer", "my pc", "system info",
     ]),
+    ("settings", "Windows settings: dark/light mode, volume, mute, brightness, power plan, battery, Wi-Fi network", &[
+        "dark mode", "light mode", "dark theme", "light theme", "theme", "volume", "louder", "quieter", "mute", "unmute", "sound",
+        "brightness", "brighter", "dimmer", "screen too", "power plan", "power saver", "battery saver", "performance mode",
+        "wifi", "wi-fi", "settings", "setting",
+    ]),
     ("images", "pictures: image info (size, date taken, GPS location), describe what is in pictures, generate new pictures from a prompt, read text in pictures (OCR), resize/convert copies, sort photos into date folders, remove photo location", &[
         "photo", "photos", "picture", "pictures", "image", "images", "jpg", "jpeg", "png", "webp", "heic", "resize", "thumbnail",
         "exif", "gps", "location", "camera", "album", "gallery", "ocr", "scan", "scanned", "receipt", "receipts", "handwritten",
@@ -91,6 +96,7 @@ pub fn group_of(tool: &str) -> &'static str {
         "git_diff" | "git_status" | "git_log" | "git_commit" | "list_snapshots" | "restore_snapshot" => "git",
         "open_in_default_app" => "apps",
         "image_info" | "read_image_text" | "describe_image" | "generate_image" | "resize_image" | "organize_photos" | "remove_photo_location" => "images",
+        "get_settings" | "change_setting" => "settings",
         "system_info" | "list_processes" | "list_windows" | "close_app" | "clipboard_read" | "clipboard_write" | "take_screenshot" => "desktop",
         _ => "core",
     }
@@ -284,6 +290,9 @@ mod tests {
         let on = active_groups(&all(), &[user("Fetch https://example.com and summarise it")]);
         assert!(on.contains("web"));
         assert!(active_groups(&all(), &[user("Look up the PIEAS library opening hours")]).contains("web"));
+        let on = active_groups(&all(), &[user("Switch to dark mode and turn the volume down")]);
+        assert!(on.contains("settings") && !on.contains("desktop"));
+        assert_eq!(group_of("change_setting"), "settings");
         assert_eq!(group_of("web_search"), "web");
         let on = active_groups(&all(), &[user("Use the weather tool to get the weather for Lahore")]);
         assert!(on.contains("connections"), "MCP words come from the tool names");

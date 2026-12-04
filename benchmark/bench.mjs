@@ -19,6 +19,7 @@ import { DATA_TASKS } from "./tasks-data.mjs";
 import { PDF_TASKS } from "./tasks-pdf.mjs";
 import { PDF_TOOL_TASKS } from "./tasks-pdf-tools.mjs";
 import { SEARCH_TASKS } from "./tasks-search.mjs";
+import { SETTINGS_TASKS } from "./tasks-settings.mjs";
 import { OPEN_TASKS } from "./tasks-open.mjs";
 import { MCP_TASKS } from "./tasks-mcp.mjs";
 import { EMAIL_TASKS } from "./tasks-email.mjs";
@@ -203,7 +204,7 @@ const TASKS = {
   },
 };
 
-Object.assign(TASKS, NET_TASKS, OFFICE_TASKS, OFFICE_EDIT_TASKS, CLEANUP_TASKS, SHELL_TASKS, ARCHIVE_TASKS, DATA_TASKS, PDF_TASKS, PDF_TOOL_TASKS, SEARCH_TASKS, OPEN_TASKS, MCP_TASKS, EMAIL_TASKS, NOTES_TASKS);
+Object.assign(TASKS, NET_TASKS, OFFICE_TASKS, OFFICE_EDIT_TASKS, CLEANUP_TASKS, SHELL_TASKS, ARCHIVE_TASKS, DATA_TASKS, PDF_TASKS, PDF_TOOL_TASKS, SEARCH_TASKS, SETTINGS_TASKS, OPEN_TASKS, MCP_TASKS, EMAIL_TASKS, NOTES_TASKS);
 
 // ---------- helpers ----------
 function loadResults() {
