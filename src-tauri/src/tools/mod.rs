@@ -28,6 +28,7 @@ pub mod pdf_tools;
 pub mod web_search;
 pub mod win_settings;
 pub mod reminders;
+pub mod schedules;
 pub mod open_file;
 pub mod desktop;
 pub mod images;

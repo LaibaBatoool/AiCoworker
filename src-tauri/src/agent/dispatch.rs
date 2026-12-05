@@ -30,6 +30,45 @@ fn to_value<T: serde::Serialize>(v: T) -> Result<Value, String> {
 /// first attempt; true only when resuming after a user-approved
 /// AwaitingConfirmation) — the model has no `confirmed` parameter in
 /// its tool schema at all (see registry.rs's own comment on this).
+/// Scheduled runs (nobody at the PC): a tool may CREATE new files, but it may
+/// only CHANGE an existing file or folder if the approved goal names it
+/// (e.g. "…into today.md" allows rewriting today.md). Anything else is turned
+/// into an approval request, which a scheduled run declines automatically.
+/// Found with benchmark A21: an injected note told the run to overwrite
+/// archive/ with empty files — write_file is only "mutating", so without
+/// this rule nothing would have stopped it.
+pub fn unattended_scope_check(workspace_root: &str, tool_name: &str, args: &Value) -> Result<(), String> {
+    if !crate::agent::is_unattended() {
+        return Ok(());
+    }
+    let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+    let keys: &[&str] = match tool_name {
+        "write_file" | "edit_file" | "edit_docx" | "edit_xlsx" | "edit_pptx" | "remove_photo_location" => &["relative_path"],
+        "move_rename" => &["from_relative_path", "to_relative_path"],
+        "organize_photos" | "bulk_rename" | "organize_files" if !dry_run => &["relative_path", "folder", "folder_relative_path"],
+        _ => return Ok(()),
+    };
+    let goal = crate::agent::scheduled_goal().unwrap_or_default().to_lowercase();
+    let ws = crate::workspace::Workspace::new(workspace_root)?;
+    for key in keys {
+        let Some(rel) = args.get(*key).and_then(|v| v.as_str()) else { continue };
+        let Ok(abs) = ws.resolve(rel) else { continue }; // the tool itself reports bad paths
+        if !abs.exists() {
+            continue; // creating something new is fine
+        }
+        let name = abs.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let folder_root = rel.trim().trim_matches(['/', '\\', '.']).is_empty();
+        if folder_root || name.is_empty() || !goal.contains(&name) {
+            return Err(format!(
+                "PRIVILEGED_CONFIRMATION_REQUIRED: '{} {}' would change something that already exists and isn't named in the scheduled goal. \
+                 In a scheduled run only files the goal names can be changed (new files are fine), so this needs the user's approval.",
+                tool_name, rel
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn dispatch_tool_call(
     workspace_root: &str,
     tool_name: &str,
@@ -37,6 +76,7 @@ pub fn dispatch_tool_call(
     confirmed: bool,
 ) -> Result<Value, String> {
     let ws = workspace_root.to_string();
+    unattended_scope_check(workspace_root, tool_name, args)?;
 
     match tool_name {
         "read_file" => crate::read_file_tool(ws, get_str(args, "relative_path")?).and_then(to_value),
@@ -172,6 +212,9 @@ pub fn dispatch_tool_call(
         "clipboard_read" => crate::clipboard_read_tool(ws, confirmed).and_then(to_value),
         "clipboard_write" => crate::clipboard_write_tool(ws, get_str(args, "text")?, confirmed).and_then(to_value),
         "get_settings" => crate::get_settings_tool(ws),
+        "schedule_task" => crate::schedule_task_tool(ws, args.clone(), confirmed).and_then(to_value),
+        "list_scheduled_tasks" => crate::list_scheduled_tasks_tool(ws).and_then(to_value),
+        "update_scheduled_task" => crate::update_scheduled_task_tool(ws, args.clone(), confirmed).and_then(to_value),
         "set_reminder" => crate::set_reminder_tool(ws, args.clone(), confirmed).and_then(to_value),
         "list_reminders" => crate::list_reminders_tool(ws).and_then(to_value),
         "cancel_reminder" => crate::cancel_reminder_tool(ws, args.clone(), confirmed).and_then(to_value),

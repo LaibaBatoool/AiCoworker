@@ -517,6 +517,36 @@ pub fn all_tool_schemas() -> Vec<ToolSchema> {
             }),
         ),
         tool(
+            "schedule_task",
+            "Schedule the AGENT to do a task by itself later or regularly (e.g. every weekday at 8:00 summarise inbox/ into today.md). Needs the user's approval. During a scheduled run nobody is at the PC: anything that needs approval (delete, commands, internet, email) is declined automatically, so only schedule goals that can be done with file/document tools. For a simple 'remind me' use set_reminder instead.",
+            "privileged",
+            json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "What to do each time, written as a complete request (it runs with no conversation around it)." },
+                    "when": { "type": "string", "description": "First run: a clock time \"08:00\" (= next time it's 08:00), \"tomorrow 9:00\", or \"YYYY-MM-DDTHH:MM\"." },
+                    "repeat": { "type": "string", "enum": ["none", "daily", "weekdays", "weekly"] }
+                },
+                "required": ["goal", "when"]
+            }),
+        ),
+        tool(
+            "list_scheduled_tasks",
+            "List the scheduled agent tasks: goal, next run, status and how the last run went.",
+            "safe",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        tool(
+            "update_scheduled_task",
+            "Pause, resume or delete a scheduled agent task by id.",
+            "mutating",
+            json!({
+                "type": "object",
+                "properties": { "id": { "type": "integer" }, "action": { "type": "string", "enum": ["pause", "resume", "delete"] } },
+                "required": ["id", "action"]
+            }),
+        ),
+        tool(
             "set_reminder",
             "Set a reminder: a Windows notification pops up at that time with the text (while AI CoWorker is running; a reminder missed while the app was closed shows when it starts again). A reminder only shows text — it can't run anything later. Use the user's local time from the [Clock] line.",
             "mutating",

@@ -439,3 +439,9 @@
 .lr-rem-id { font-size: 11px; }
 .lr-rem-struck .lr-rem-text { text-decoration: line-through; opacity: 0.55; }
 .lr-rem-sub { margin-top: 12px; font-size: 12px; }
+
+/* ---------- scheduled tasks ---------- */
+.lr-sch-task { padding: 10px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(139, 127, 208, 0.35); margin-top: 8px; }
+.lr-sch-off { opacity: 0.55; }
+.lr-sch-goal { font-size: 14px; font-weight: 600; }
+.lr-sch-meta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; opacity: 0.85; margin-top: 6px; }

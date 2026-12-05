@@ -718,6 +718,167 @@ fn clipboard_write_tool(workspace_root: String, text: String, confirmed: bool) -
     result
 }
 
+// ---- scheduled agent runs (tools/schedules.rs); the scheduler starts in setup() ----
+
+/// The model and the typed API key of this session, kept IN MEMORY ONLY so a
+/// scheduled run can use them (the key is never written to disk).
+static SESSION_MODEL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static SESSION_KEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+const DEFAULT_MODEL: &str = "openai/gpt-oss-120b";
+
+/// The single system prompt (src/App.tsx asks for it, so there's one copy).
+#[tauri::command]
+fn system_prompt_tool() -> String {
+    agent::prompt::SYSTEM_PROMPT.to_string()
+}
+
+/// PRIVILEGED: standing automation needs the user's approval of the exact goal and time.
+#[tauri::command]
+fn schedule_task_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<tools::schedules::ScheduleResult, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    if agent::is_unattended() {
+        return Err("Scheduled tasks can't be created, changed or deleted from inside a scheduled run.".into());
+    }
+    // check everything before asking, so a bad time never costs an approval
+    tools::schedules::prepare(&args, chrono::Local::now())?;
+    let goal: String = args.get("goal").and_then(|v| v.as_str()).unwrap_or("").chars().take(120).collect();
+    let action = format!(
+        "schedule_task: \"{}\" at {} ({})",
+        goal,
+        args.get("when").and_then(|v| v.as_str()).unwrap_or("?"),
+        args.get("repeat").and_then(|v| v.as_str()).unwrap_or("none")
+    );
+    checkpoint(&PermissionTier::Privileged, &action, confirmed)?;
+    let model = {
+        let m = SESSION_MODEL.lock().map(|m| m.clone()).unwrap_or_default();
+        if m.trim().is_empty() { DEFAULT_MODEL.to_string() } else { m }
+    };
+    let result = tools::schedules::schedule_task(&ws.root().display().to_string(), &model, &args);
+    log_action(&ws, &PermissionTier::Privileged, &action, result.is_ok(), &match &result {
+        Ok(r) => format!("#{} first run {}", r.task.id, r.task.next_run.clone().unwrap_or_default()),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
+#[tauri::command]
+fn list_scheduled_tasks_tool(workspace_root: String) -> Result<tools::schedules::ListResult, String> {
+    let _ws = Workspace::new(&workspace_root)?;
+    tools::schedules::list_tasks()
+}
+
+#[tauri::command]
+fn update_scheduled_task_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<tools::schedules::TaskView, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let action = format!(
+        "update_scheduled_task: {} #{}",
+        args.get("action").and_then(|v| v.as_str()).unwrap_or("?"),
+        args.get("id").map(|v| v.to_string()).unwrap_or_default()
+    );
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    let result = tools::schedules::update_task_args(&args);
+    log_action(&ws, &PermissionTier::Mutating, &action, result.is_ok(), &match &result {
+        Ok(v) => format!("now {}", v.status),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
+/// For the app's "Scheduled tasks" list (History view): all workspaces.
+#[tauri::command]
+fn list_schedules_ui() -> Result<tools::schedules::ListResult, String> {
+    tools::schedules::list_tasks()
+}
+
+/// The app's pause / resume / delete buttons (the user clicked them).
+#[tauri::command]
+fn schedule_action_ui(id: i64, action: String) -> Result<tools::schedules::TaskView, String> {
+    tools::schedules::update_task(id, &action)
+}
+
+/// One scheduled run, with nobody at the PC. Called from the scheduler thread.
+fn run_scheduled(task: &store::ScheduleRow) -> tools::schedules::RunReport {
+    use tools::schedules::RunReport;
+    let report = |status: &str, summary: String, run_id: Option<i64>| RunReport { status: status.into(), summary, run_id };
+    if Workspace::new(&task.workspace).is_err() {
+        return report("error", format!("The workspace folder {} doesn't exist any more.", task.workspace), None);
+    }
+    let client = if let Some(local) = task.model.strip_prefix("ollama:") {
+        agent::model_client::OpenAiCompatibleClient::local_ollama(local.trim())
+    } else {
+        let typed = SESSION_KEY.lock().map(|k| k.clone()).unwrap_or_default();
+        match pick_api_key(&typed, std::env::var("GROQ_API_KEY").ok()) {
+            Ok(key) => agent::model_client::OpenAiCompatibleClient::groq(key, task.model.clone()).with_fallbacks(backup_models(&task.model)),
+            Err(_) => return report("error", "No API key: put GROQ_API_KEY in src-tauri/.env (or type the key in the app once after starting it).".into(), None),
+        }
+    };
+    let now = chrono::Local::now().format("%A %-d %B %Y, %H:%M").to_string();
+    let system = format!("{}
+
+{}", agent::prompt::SYSTEM_PROMPT, agent::prompt::unattended_note(&now));
+    let msg = |role: &str, content: String| agent::model_client::ChatMessage { role: role.into(), content: Some(content), tool_calls: None, tool_call_id: None };
+    let messages = vec![msg("system", system), msg("user", task.goal.clone())];
+    let run_id = store::run_start(&task.workspace, &format!("⏰ Scheduled: {}", task.goal), &task.model).ok();
+    let started = std::time::Instant::now();
+    let fut = agent::UNATTENDED.scope(
+        true,
+        agent::SCHEDULED_GOAL.scope(task.goal.clone(), async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(tools::schedules::RUN_TIMEOUT_SECS),
+                agent::orchestrator::run_agent_loop(&client, &task.workspace, messages, false),
+            )
+            .await
+        }),
+    );
+    let outcome = tauri::async_runtime::block_on(fut);
+    use agent::orchestrator::LoopOutcome as L;
+    let Ok(outcome) = outcome else {
+        if let Some(id) = run_id {
+            let _ = store::run_finish(id, "error", "Scheduled run stopped: it took longer than 10 minutes.");
+        }
+        return report("error", "It took longer than 10 minutes and was stopped.".into(), run_id);
+    };
+    let (status, answer, msgs) = match &outcome {
+        L::Done { messages, answer } => ("done", Some(answer.clone()), Some(messages)),
+        L::AwaitingConfirmation { messages, .. } => ("waiting", None, Some(messages)),
+        L::StoppedForSafety { messages, reason } => ("stopped", Some(reason.clone()), Some(messages)),
+        L::Error(message) => ("error", Some(message.clone()), None),
+    };
+    if let Some(id) = run_id {
+        let counts = msgs.map(|m| count_tool_calls(m));
+        let u = client.usage();
+        let step = store::RunStep {
+            status: status.to_string(),
+            answer: answer.clone(),
+            model: client.current_model(),
+            tool_calls: counts.map(|c| c.0),
+            tool_errors: counts.map(|c| c.1),
+            approval_asked: status == "waiting",
+            approval_given: false,
+            api_calls: u.api_calls as i64,
+            prompt_tokens: u.prompt_tokens as i64,
+            completion_tokens: u.completion_tokens as i64,
+            total_tokens: u.total_tokens as i64,
+            active_ms: started.elapsed().as_millis() as i64,
+        };
+        if let Err(e) = store::run_step(id, &step) {
+            eprintln!("Warning: run history: {}", e);
+        }
+    }
+    match outcome {
+        L::Done { answer, .. } => report("done", answer, run_id),
+        L::AwaitingConfirmation { tool_name, .. } => {
+            let note = format!("Scheduled run: it needed your approval for {}, which was declined automatically because nobody was at the PC.", tool_name);
+            if let Some(id) = run_id {
+                let _ = store::run_finish(id, "declined", &note);
+            }
+            report("needed_approval", tool_name, run_id)
+        }
+        L::StoppedForSafety { reason, .. } => report("stopped", reason, run_id),
+        L::Error(e) => report("error", e, run_id),
+    }
+}
+
 // ---- reminders (tools/reminders.rs); the notifier thread starts in setup() ----
 
 #[tauri::command]
@@ -1431,6 +1592,15 @@ async fn run_agent_tool(
 ) -> Result<agent::AgentStepResult, String> {
     let messages: Vec<agent::model_client::ChatMessage> = serde_json::from_str(&messages_json)
         .map_err(|e| format!("messages_json was not valid: {}", e))?;
+    // remembered in memory only, for scheduled runs started later in this session
+    if let Ok(mut m) = SESSION_MODEL.lock() {
+        *m = model.clone();
+    }
+    if !api_key.trim().is_empty() {
+        if let Ok(mut k) = SESSION_KEY.lock() {
+            *k = api_key.trim().to_string();
+        }
+    }
     // "ollama:<model>" in the model box = a local model through Ollama on this PC:
     // no API key, no quota, and nothing the agent reads leaves the computer.
     let client = if let Some(local) = model.strip_prefix("ollama:") {
@@ -1523,16 +1693,19 @@ pub fn run() {
             agent::events::set_sink(Box::new(move |e| {
                 let _ = handle.emit("agent-event", e);
             }));
-            // reminders: a background check every 15 s -> Windows notification
-            // (+ "reminder-fired" event so the app can show it too)
+            // one notifier for reminders and scheduled runs: a Windows notification
+            // + a "reminder-fired" event so the app shows it too
             let notify_handle = app.handle().clone();
-            tools::reminders::start_scheduler(Box::new(move |title, body| {
+            let notify: tools::schedules::Notifier = std::sync::Arc::new(move |title: &str, body: &str| {
                 use tauri_plugin_notification::NotificationExt;
                 if let Err(e) = notify_handle.notification().builder().title(title).body(body).show() {
-                    eprintln!("Warning: reminder notification failed: {}", e);
+                    eprintln!("Warning: notification failed: {}", e);
                 }
                 let _ = notify_handle.emit("reminder-fired", serde_json::json!({ "title": title, "body": body }));
-            }));
+            });
+            let n2 = notify.clone();
+            tools::reminders::start_scheduler(Box::new(move |t, b| n2(t, b)));
+            tools::schedules::start_scheduler(std::sync::Arc::new(run_scheduled), notify);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1588,6 +1761,12 @@ pub fn run() {
             take_screenshot_tool,
             get_settings_tool,
             set_reminder_tool,
+            system_prompt_tool,
+            schedule_task_tool,
+            list_scheduled_tasks_tool,
+            update_scheduled_task_tool,
+            list_schedules_ui,
+            schedule_action_ui,
             list_reminders_tool,
             cancel_reminder_tool,
             change_setting_tool,

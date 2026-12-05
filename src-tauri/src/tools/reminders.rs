@@ -36,11 +36,11 @@ const LATE_SECS: i64 = 120;
 // time parsing (pure, unit-tested)
 // ---------------------------------------------------------------
 
-fn local_from_naive(n: NaiveDateTime) -> Option<DateTime<Local>> {
+pub(crate) fn local_from_naive(n: NaiveDateTime) -> Option<DateTime<Local>> {
     Local.from_local_datetime(&n).earliest()
 }
 
-fn parse_clock(t: &str) -> Option<NaiveTime> {
+pub(crate) fn parse_clock(t: &str) -> Option<NaiveTime> {
     let t = t.trim().to_lowercase().replace('.', ":");
     let (body, pm, am) = if let Some(b) = t.strip_suffix("pm") {
         (b.trim().to_string(), true, false)

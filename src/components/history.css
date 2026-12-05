@@ -65,3 +65,21 @@
   .hv-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hv-body { grid-template-columns: 1fr; }
 }
+
+/* ---------- scheduled tasks (ScheduledPanel.tsx) ---------- */
+.sp { margin: 14px 0; padding: 12px 14px; background: #131313; border: 1px solid #2c2c2c; border-radius: 12px; display: flex; flex-direction: column; gap: 8px; }
+.sp-title { font-size: 14px; font-weight: 600; }
+.sp-sub { font-weight: 400; color: #8a8a8a; font-size: 12px; margin-left: 6px; }
+.sp-empty { margin: 12px 0; color: #8a8a8a; font-size: 12.5px; }
+.sp-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 11px; border-radius: 10px; background: #181818; border: 1px solid #242424; }
+.sp-row.paused { opacity: 0.6; }
+.sp-main { min-width: 0; flex: 1; }
+.sp-goal { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: #9a9a9a; margin-top: 4px; align-items: center; }
+.sp-chip { padding: 1px 8px; border-radius: 99px; background: rgba(169, 169, 169, 0.16); color: #dcdcdc; }
+.sp-paused { color: #fbbf24; }
+.sp-res.ok { color: #86efac; }
+.sp-res.warn { color: #fbbf24; }
+.sp-res.bad { color: #fca5a5; }
+.sp-btns { display: flex; gap: 6px; flex: none; }
+.sp-danger { border-color: rgba(239, 68, 68, 0.8) !important; color: #fca5a5 !important; }

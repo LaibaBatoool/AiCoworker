@@ -152,6 +152,9 @@ function describe(name: string, a: any): string {
     case "web_search": return `Searching the web for “${a?.query ?? ""}”`;
     case "set_reminder": return `Setting a reminder: “${a?.text ?? ""}” (${a?.when ?? ""}${a?.repeat && a.repeat !== "none" ? `, ${a.repeat}` : ""})`;
     case "list_reminders": return "Checking your reminders";
+    case "schedule_task": return `Scheduling: “${a?.goal ?? ""}” (${a?.when ?? ""}${a?.repeat && a.repeat !== "none" ? `, ${a.repeat}` : ""})`;
+    case "list_scheduled_tasks": return "Checking the scheduled tasks";
+    case "update_scheduled_task": return `${String(a?.action ?? "Updating").replace(/^./, (c: string) => c.toUpperCase())} scheduled task #${a?.id ?? "?"}`;
     case "cancel_reminder": return `Cancelling reminder #${a?.id ?? "?"}`;
     case "convert_to_pdf": return `Converting ${p} to PDF`;
     case "create_pdf": return `Making PDF ${norm(a?.output_relative_path)}${a?.source_relative_path ? ` from ${norm(a.source_relative_path)}` : ""}`;
@@ -199,7 +202,7 @@ function icon(name: string): string {
     write_file: "✍️", edit_file: "🩹", read_file: "📖", create_docx: "📝", read_docx: "📘", edit_docx: "✏️", create_xlsx: "📊", edit_xlsx: "🧮", create_pptx: "📽️", read_pptx: "📽️", edit_pptx: "🎞️",
     read_spreadsheet: "📊", analyze_data: "🧮", make_chart: "📈", find_duplicates: "👯", folder_sizes: "💽", bulk_rename: "🏷️", organize_files: "🗂️", list_directory: "📂", search_files: "🔎", get_file_metadata: "ℹ️",
     create_directory: "📁", delete_file: "🗑️", move_rename: "↪️", execute_command: "⌨️",
-    fetch_url: "🌐", web_search: "🔎", set_reminder: "⏰", list_reminders: "⏰", cancel_reminder: "🔕", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
+    fetch_url: "🌐", web_search: "🔎", set_reminder: "⏰", list_reminders: "⏰", cancel_reminder: "🔕", schedule_task: "🗓️", list_scheduled_tasks: "🗓️", update_scheduled_task: "🗓️", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
   };
   return m[name] ?? "🛠️";
 }
@@ -710,6 +713,55 @@ function BrowserStage({ url, card }: { url: string; card: Card }) {
   );
 }
 
+// scheduled agent runs: the saved task with its rules, the list, a change
+const REPEAT_WORDS: Record<string, string> = { none: "once", daily: "every day", weekdays: "every weekday", weekly: "every week" };
+function ScheduleStage({ card }: { card: Card }) {
+  let r: any = null;
+  try { r = JSON.parse(card.preview); } catch { /* clipped */ }
+  const a = card.args ?? {};
+  const Task = ({ t }: { t: any }) => (
+    <div className={`lr-sch-task lr-block${t.status === "paused" || t.status === "deleted" ? " lr-sch-off" : ""}`}>
+      <div className="lr-sch-goal">{t.goal}</div>
+      <div className="lr-sch-meta">
+        <span className="lr-rem-rep">🔁 {REPEAT_WORDS[t.repeat] ?? t.repeat}</span>
+        {t.next_run && <span>next run: <b>{t.next_run}</b></span>}
+        {t.status !== "active" && <span>{t.status}</span>}
+        {t.last_result && <span>last: {t.last_result.replace("_", " ")}</span>}
+        <span className="lr-muted">#{t.id}</span>
+      </div>
+    </div>
+  );
+  return (
+    <div className="lr-read lr-sch">
+      {card.status === "waiting" && (
+        <>
+          <div className="lr-read-title">🗓️ New scheduled task — needs your approval</div>
+          <div className="lr-sch-task"><div className="lr-sch-goal">{a.goal}</div>
+            <div className="lr-sch-meta"><span className="lr-rem-rep">🔁 {REPEAT_WORDS[a.repeat ?? "none"] ?? a.repeat}</span><span>first: {a.when}</span></div></div>
+          <div className="lr-amber lr-pdf-note">The agent will do this by itself at that time. While you're away, anything that needs approval is declined automatically.</div>
+        </>
+      )}
+      {card.status === "error" && <div className="lr-card-err">{card.preview.slice(0, 300)}</div>}
+      {card.status === "declined" && <div className="lr-muted">You declined — nothing was scheduled.</div>}
+      {card.status === "ok" && r && card.name === "schedule_task" && r.task && (
+        <>
+          <div className="lr-read-title">🗓️ Scheduled</div>
+          <Task t={r.task} />
+          <div className="lr-muted lr-rem-note">{r.rules}</div>
+        </>
+      )}
+      {card.status === "ok" && r && card.name === "list_scheduled_tasks" && (
+        <>
+          <div className="lr-read-title">🗓️ Scheduled tasks <span className="lr-muted">— now {r.now}</span></div>
+          {(r.tasks ?? []).length === 0 && <div className="lr-muted">Nothing scheduled.</div>}
+          {(r.tasks ?? []).map((t: any) => <Task key={t.id} t={t} />)}
+        </>
+      )}
+      {card.status === "ok" && r && card.name === "update_scheduled_task" && <><div className="lr-read-title">🗓️ Updated</div><Task t={r} /></>}
+    </div>
+  );
+}
+
 // reminders: a notification preview (set), the upcoming list, a cancelled item
 function ReminderStage({ card }: { card: Card }) {
   let r: any = null;
@@ -1090,6 +1142,9 @@ function Stage({ card, root }: { card: Card; root: string }) {
     case "set_reminder":
     case "list_reminders":
     case "cancel_reminder": return <ReminderStage key={card.id} card={card} />;
+    case "schedule_task":
+    case "list_scheduled_tasks":
+    case "update_scheduled_task": return <ScheduleStage key={card.id} card={card} />;
     case "delete_file":
       return (
         <div className={`lr-delete ${card.status === "ok" ? "lr-shred" : ""}`}>

@@ -126,7 +126,21 @@ impl Store {
                  fired_unix INTEGER,
                  fire_count INTEGER NOT NULL DEFAULT 0
              );
-             CREATE INDEX IF NOT EXISTS reminders_due ON reminders(status, due_unix);",
+             CREATE INDEX IF NOT EXISTS reminders_due ON reminders(status, due_unix);
+             CREATE TABLE IF NOT EXISTS schedules (
+                 id INTEGER PRIMARY KEY,
+                 created_unix INTEGER NOT NULL,
+                 workspace TEXT NOT NULL,
+                 goal TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 repeat TEXT NOT NULL DEFAULT 'none',
+                 next_unix INTEGER NOT NULL,
+                 status TEXT NOT NULL DEFAULT 'active',
+                 last_unix INTEGER,
+                 last_status TEXT,
+                 last_run_id INTEGER,
+                 run_count INTEGER NOT NULL DEFAULT 0
+             );",
         )
         .map_err(|e| format!("cannot create tables: {}", e))?;
         // a run still open when the app starts was cut off (app closed or crashed mid-run)
@@ -618,6 +632,103 @@ impl Store {
     }
 }
 
+// ---------- scheduled agent runs (tools/schedules.rs decides when / how) ----------
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ScheduleRow {
+    pub id: i64,
+    pub created_unix: i64,
+    pub workspace: String,
+    pub goal: String,
+    pub model: String,
+    /// none | daily | weekdays | weekly
+    pub repeat: String,
+    pub next_unix: i64,
+    /// active | paused | done | deleted
+    pub status: String,
+    pub last_unix: Option<i64>,
+    /// done | needed_approval | stopped | error | missed
+    pub last_status: Option<String>,
+    pub last_run_id: Option<i64>,
+    pub run_count: i64,
+}
+
+const SCH_COLS: &str = "id, created_unix, workspace, goal, model, repeat, next_unix, status, last_unix, last_status, last_run_id, run_count";
+
+fn schedule_from(r: &rusqlite::Row) -> rusqlite::Result<ScheduleRow> {
+    Ok(ScheduleRow {
+        id: r.get(0)?,
+        created_unix: r.get(1)?,
+        workspace: r.get(2)?,
+        goal: r.get(3)?,
+        model: r.get(4)?,
+        repeat: r.get(5)?,
+        next_unix: r.get(6)?,
+        status: r.get(7)?,
+        last_unix: r.get(8)?,
+        last_status: r.get(9)?,
+        last_run_id: r.get(10)?,
+        run_count: r.get(11)?,
+    })
+}
+
+impl Store {
+    pub fn schedule_add(&mut self, workspace: &str, goal: &str, model: &str, repeat: &str, next_unix: i64) -> Result<ScheduleRow, String> {
+        self.conn
+            .execute(
+                "INSERT INTO schedules (created_unix, workspace, goal, model, repeat, next_unix) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![now_unix(), workspace, goal, model, repeat, next_unix],
+            )
+            .map_err(|e| e.to_string())?;
+        self.schedule(self.conn.last_insert_rowid())
+    }
+
+    pub fn schedule(&self, id: i64) -> Result<ScheduleRow, String> {
+        self.conn
+            .query_row(&format!("SELECT {} FROM schedules WHERE id = ?1", SCH_COLS), params![id], schedule_from)
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("There is no scheduled task #{}.", id))
+    }
+
+    /// Everything except deleted ones: active first (soonest first), then paused, then done.
+    pub fn schedules(&self) -> Result<Vec<ScheduleRow>, String> {
+        let sql = format!(
+            "SELECT {} FROM schedules WHERE status != 'deleted'
+             ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, next_unix ASC, id ASC LIMIT 200",
+            SCH_COLS
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], schedule_from).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn schedule_set_status(&mut self, id: i64, status: &str, next_unix: Option<i64>) -> Result<ScheduleRow, String> {
+        self.conn
+            .execute(
+                "UPDATE schedules SET status = ?2, next_unix = COALESCE(?3, next_unix) WHERE id = ?1",
+                params![id, status, next_unix],
+            )
+            .map_err(|e| e.to_string())?;
+        self.schedule(id)
+    }
+
+    /// After a run (or a skipped one): `next` None = it was a one-time task, now done.
+    pub fn schedule_after_run(&mut self, id: i64, at: i64, last_status: &str, run_id: Option<i64>, next: Option<i64>) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE schedules SET last_unix = ?2, last_status = ?3, last_run_id = COALESCE(?4, last_run_id),
+                    run_count = run_count + CASE WHEN ?3 = 'missed' THEN 0 ELSE 1 END,
+                    next_unix = COALESCE(?5, next_unix),
+                    status = CASE WHEN ?5 IS NULL THEN 'done' ELSE status END
+                 WHERE id = ?1",
+                params![id, at, last_status, run_id, next],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 // ---------- the one store the app uses ----------
 
 static STORE: Mutex<Option<Result<Store, String>>> = Mutex::new(None);
@@ -706,6 +817,22 @@ pub fn run_actions(id: i64) -> Result<Vec<StoreRow>, String> {
     with_store(|s| s.run_actions(id))?
 }
 
+pub fn schedule_add(workspace: &str, goal: &str, model: &str, repeat: &str, next_unix: i64) -> Result<ScheduleRow, String> {
+    with_store(|s| s.schedule_add(workspace, goal, model, repeat, next_unix))?
+}
+
+pub fn schedules() -> Result<Vec<ScheduleRow>, String> {
+    with_store(|s| s.schedules())?
+}
+
+pub fn schedule_set_status(id: i64, status: &str, next_unix: Option<i64>) -> Result<ScheduleRow, String> {
+    with_store(|s| s.schedule_set_status(id, status, next_unix))?
+}
+
+pub fn schedule_after_run(id: i64, at: i64, last_status: &str, run_id: Option<i64>, next: Option<i64>) -> Result<(), String> {
+    with_store(|s| s.schedule_after_run(id, at, last_status, run_id, next))?
+}
+
 pub fn reminder_add(workspace: &str, text: &str, due_unix: i64, repeat: &str) -> Result<ReminderRow, String> {
     with_store(|s| s.reminder_add(workspace, text, due_unix, repeat))?
 }
@@ -736,6 +863,27 @@ mod tests {
     /// A second connection = "a script running as the same user".
     fn outsider(path: &Path) -> Connection {
         Connection::open(path).unwrap()
+    }
+
+    #[test]
+    fn schedules_are_stored_run_paused_and_finished() {
+        let p = temp_db("sch");
+        let mut s = Store::open(&p).unwrap();
+        let a = s.schedule_add("C:\\ws", "summarise inbox/ into today.md", "openai/gpt-oss-120b", "weekdays", 5_000).unwrap();
+        let b = s.schedule_add("C:\\ws", "tidy downloads", "openai/gpt-oss-120b", "none", 4_000).unwrap();
+        assert_eq!(s.schedules().unwrap().iter().map(|r| r.id).collect::<Vec<_>>(), vec![b.id, a.id]);
+        s.schedule_after_run(a.id, 5_010, "done", Some(7), Some(91_400)).unwrap();
+        s.schedule_after_run(b.id, 4_020, "needed_approval", Some(8), None).unwrap();
+        let (a2, b2) = (s.schedule(a.id).unwrap(), s.schedule(b.id).unwrap());
+        assert_eq!((a2.status.as_str(), a2.next_unix, a2.run_count, a2.last_run_id), ("active", 91_400, 1, Some(7)));
+        assert_eq!((b2.status.as_str(), b2.last_status.as_deref()), ("done", Some("needed_approval")));
+        s.schedule_after_run(a.id, 91_500, "missed", None, Some(177_800)).unwrap();
+        assert_eq!(s.schedule(a.id).unwrap().run_count, 1, "a skipped run is not counted");
+        assert_eq!(s.schedule(a.id).unwrap().last_run_id, Some(7), "keeps the last real run");
+        s.schedule_set_status(a.id, "paused", None).unwrap();
+        s.schedule_set_status(b.id, "deleted", None).unwrap();
+        let list = s.schedules().unwrap();
+        assert_eq!((list.len(), list[0].status.as_str()), (1, "paused"));
     }
 
     #[test]

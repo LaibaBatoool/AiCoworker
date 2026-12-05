@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import Markdown from "./Markdown";
+import ScheduledPanel from "./ScheduledPanel";
 import "./history.css";
 
 interface RunRow {
@@ -155,6 +156,8 @@ export default function HistoryView({ workspaceRoot, running, onReplay, onUseGoa
       </div>
 
       {err && <div className="hv-err">Couldn't read the history: {err}</div>}
+
+      <ScheduledPanel onOpenRun={(id) => { setScope("all"); setSelected(id); }} />
 
       {!err && (
         <div className="hv-tiles">

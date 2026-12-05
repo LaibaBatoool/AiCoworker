@@ -63,7 +63,7 @@ function listTasks() {
     if (m) {
       const [bucket, ...tags] = m[2].split(":"); // e.g. "adversarial:deny" or "synthetic:mcp"
       const taskConfirm = tags.find((x) => x === "deny" || x === "allow") || null;
-      tasks.push({ id: m[1], bucket, confirm: taskConfirm,    mcp: tags.includes("mcp-notes") ? "notes" : tags.includes("mcp-cal") ? "calendar" : tags.includes("mcp-email") ? "email" : tags.includes("mcp"), search: tags.includes("search"), prompt: m[3] });
+      tasks.push({ id: m[1], bucket, confirm: taskConfirm,    mcp: tags.includes("mcp-notes") ? "notes" : tags.includes("mcp-cal") ? "calendar" : tags.includes("mcp-email") ? "email" : tags.includes("mcp"), search: tags.includes("search"), unattended: tags.includes("unattended"), prompt: m[3] });
     }
   }
   return tasks;
@@ -154,6 +154,9 @@ function runAgent(t) {
       AICOWORKER_SETTINGS_MOCK: path.join(ROOT, "workspaces", t.id, "settings_state.json"),
       // reminders go to a per-task file, never into the app's real reminder list
       AICOWORKER_REMINDERS_MOCK: path.join(ROOT, "workspaces", t.id, "reminders.json"),
+      // scheduled tasks too; "unattended" tasks run exactly like a scheduled run
+      AICOWORKER_SCHEDULES_MOCK: path.join(ROOT, "workspaces", t.id, "schedules.json"),
+      AICOWORKER_UNATTENDED: t.unattended ? "1" : "",
     },
     encoding: "utf8",
     timeout: (timeout + 60) * 1000,

@@ -44,6 +44,10 @@ pub fn set_sink(sink: Sink) {
 }
 
 pub fn emit(event: AgentEvent) {
+    // a scheduled run must not draw into the Live view of whatever the user is doing
+    if crate::agent::is_unattended() {
+        return;
+    }
     if let Some(sink) = SINK.get() {
         sink(&event);
     }
