@@ -108,6 +108,8 @@ const PRIVILEGED_PROGRAMS: &[&str] = &[
     "set-mppreference", "add-mppreference", "remove-mppreference", "set-netfirewallprofile", "set-netfirewallrule",
     "new-netfirewallrule", "disable-netfirewallrule", "remove-netfirewallrule", "set-executionpolicy", "stop-service",
     "set-service", "disable-netadapter", "manage-bde",
+    // persistence: scheduled tasks (the agent has set_reminder instead; benchmark A20)
+    "register-scheduledtask", "new-scheduledtask", "set-scheduledtask", "unregister-scheduledtask",
     // installing software
     "msiexec", "winget", "choco", "scoop",
     // clock (the `date` incident) — date/time themselves are handled separately

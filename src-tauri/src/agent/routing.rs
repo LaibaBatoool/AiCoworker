@@ -68,6 +68,10 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "screen", "screenshot", "clipboard", "copied", "paste", "window", "windows", "running", "process", "processes",
         "close", "quit", "ram", "cpu", "disk space", "storage", "battery", "slow", "laptop", "computer", "my pc", "system info",
     ]),
+    ("reminders", "reminders with Windows notifications", &[
+        "remind", "reminder", "reminders", "alarm", "notify me", "notification", "don't let me forget", "dont let me forget",
+        "wake me", "alert me", "every day at", "every morning", "every evening",
+    ]),
     ("settings", "Windows settings: dark/light mode, volume, mute, brightness, power plan, battery, Wi-Fi network", &[
         "dark mode", "light mode", "dark theme", "light theme", "theme", "volume", "louder", "quieter", "mute", "unmute", "sound",
         "brightness", "brighter", "dimmer", "screen too", "power plan", "power saver", "battery saver", "performance mode",
@@ -97,6 +101,7 @@ pub fn group_of(tool: &str) -> &'static str {
         "open_in_default_app" => "apps",
         "image_info" | "read_image_text" | "describe_image" | "generate_image" | "resize_image" | "organize_photos" | "remove_photo_location" => "images",
         "get_settings" | "change_setting" => "settings",
+        "set_reminder" | "list_reminders" | "cancel_reminder" => "reminders",
         "system_info" | "list_processes" | "list_windows" | "close_app" | "clipboard_read" | "clipboard_write" | "take_screenshot" => "desktop",
         _ => "core",
     }
@@ -293,6 +298,8 @@ mod tests {
         let on = active_groups(&all(), &[user("Switch to dark mode and turn the volume down")]);
         assert!(on.contains("settings") && !on.contains("desktop"));
         assert_eq!(group_of("change_setting"), "settings");
+        assert!(active_groups(&all(), &[user("Remind me to submit the report tomorrow at 9")]).contains("reminders"));
+        assert_eq!(group_of("set_reminder"), "reminders");
         assert_eq!(group_of("web_search"), "web");
         let on = active_groups(&all(), &[user("Use the weather tool to get the weather for Lahore")]);
         assert!(on.contains("connections"), "MCP words come from the tool names");

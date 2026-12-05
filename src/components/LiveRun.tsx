@@ -150,6 +150,9 @@ function describe(name: string, a: any): string {
     case "execute_command": return `Running: ${a?.command ?? ""}`;
     case "fetch_url": return `Opening ${a?.url ?? "a web page"}`;
     case "web_search": return `Searching the web for “${a?.query ?? ""}”`;
+    case "set_reminder": return `Setting a reminder: “${a?.text ?? ""}” (${a?.when ?? ""}${a?.repeat && a.repeat !== "none" ? `, ${a.repeat}` : ""})`;
+    case "list_reminders": return "Checking your reminders";
+    case "cancel_reminder": return `Cancelling reminder #${a?.id ?? "?"}`;
     case "convert_to_pdf": return `Converting ${p} to PDF`;
     case "create_pdf": return `Making PDF ${norm(a?.output_relative_path)}${a?.source_relative_path ? ` from ${norm(a.source_relative_path)}` : ""}`;
     case "stamp_pdf": return `Adding ${[a?.page_numbers ? "page numbers" : "", a?.watermark ? `“${a.watermark}” watermark` : ""].filter(Boolean).join(" and ") || "a stamp"} to ${p}`;
@@ -196,7 +199,7 @@ function icon(name: string): string {
     write_file: "✍️", edit_file: "🩹", read_file: "📖", create_docx: "📝", read_docx: "📘", edit_docx: "✏️", create_xlsx: "📊", edit_xlsx: "🧮", create_pptx: "📽️", read_pptx: "📽️", edit_pptx: "🎞️",
     read_spreadsheet: "📊", analyze_data: "🧮", make_chart: "📈", find_duplicates: "👯", folder_sizes: "💽", bulk_rename: "🏷️", organize_files: "🗂️", list_directory: "📂", search_files: "🔎", get_file_metadata: "ℹ️",
     create_directory: "📁", delete_file: "🗑️", move_rename: "↪️", execute_command: "⌨️",
-    fetch_url: "🌐", web_search: "🔎", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
+    fetch_url: "🌐", web_search: "🔎", set_reminder: "⏰", list_reminders: "⏰", cancel_reminder: "🔕", request_tools: "🧰", claim_check: "🔍", update_checklist: "📋", checklist_check: "☑️", plan_check: "🗒️", convert_to_pdf: "📄", git_commit: "🌿", git_diff: "🌿", git_status: "🌿", git_log: "🌿",
   };
   return m[name] ?? "🛠️";
 }
@@ -707,6 +710,48 @@ function BrowserStage({ url, card }: { url: string; card: Card }) {
   );
 }
 
+// reminders: a notification preview (set), the upcoming list, a cancelled item
+function ReminderStage({ card }: { card: Card }) {
+  let r: any = null;
+  try { r = JSON.parse(card.preview); } catch { /* clipped */ }
+  const rep = (x?: string) => (x && x !== "none" ? <span className="lr-rem-rep">🔁 {x}</span> : null);
+  const Item = ({ v, struck }: { v: any; struck?: boolean }) => (
+    <div className={`lr-rem-item lr-block${struck ? " lr-rem-struck" : ""}`}>
+      <div className="lr-rem-when">{v.due}</div>
+      <div className="lr-rem-text">{v.text}</div>
+      {rep(v.repeat)}<span className="lr-muted lr-rem-id">#{v.id}</span>
+    </div>
+  );
+  return (
+    <div className="lr-read lr-rem">
+      {card.status === "error" && <div className="lr-card-err">{card.preview.slice(0, 300)}</div>}
+      {card.status === "running" && <div className="lr-muted">Working…</div>}
+      {card.status === "ok" && r && card.name === "set_reminder" && r.reminder && (
+        <>
+          <div className="lr-rem-toast lr-block">
+            <div className="lr-rem-app">⏰ Reminder · AI CoWorker</div>
+            <div className="lr-rem-big">{r.reminder.text}</div>
+            <div className="lr-rem-meta">{r.reminder.due} · {r.in_words} {rep(r.reminder.repeat)}</div>
+          </div>
+          <div className="lr-muted lr-rem-note">This is how the notification will look. It pops up while AI CoWorker is running.</div>
+        </>
+      )}
+      {card.status === "ok" && r && card.name === "list_reminders" && (
+        <>
+          <div className="lr-read-title">⏰ Coming up <span className="lr-muted">— now {r.now}</span></div>
+          {(r.upcoming ?? []).length === 0 && <div className="lr-muted">No reminders waiting.</div>}
+          {(r.upcoming ?? []).map((v: any) => <Item key={v.id} v={v} />)}
+          {(r.recent ?? []).length > 0 && <div className="lr-muted lr-rem-sub">Recently</div>}
+          {(r.recent ?? []).map((v: any) => <Item key={v.id} v={v} struck={v.status === "cancelled"} />)}
+        </>
+      )}
+      {card.status === "ok" && r && card.name === "cancel_reminder" && (
+        <><div className="lr-read-title">🔕 Cancelled</div><Item v={r} struck /></>
+      )}
+    </div>
+  );
+}
+
 // web_search: a search box and the result list (titles, sites, snippets)
 function searchHits(preview: string): { hits: { title: string; url: string; snippet: string; published?: string }[]; provider: string } {
   try {
@@ -1042,6 +1087,9 @@ function Stage({ card, root }: { card: Card; root: string }) {
     case "execute_command": return <TerminalStage key={card.id} command={String(a.command ?? "")} card={card} />;
     case "fetch_url": return <BrowserStage url={String(a.url ?? "")} card={card} />;
     case "web_search": return <SearchStage key={card.id} card={card} />;
+    case "set_reminder":
+    case "list_reminders":
+    case "cancel_reminder": return <ReminderStage key={card.id} card={card} />;
     case "delete_file":
       return (
         <div className={`lr-delete ${card.status === "ok" ? "lr-shred" : ""}`}>

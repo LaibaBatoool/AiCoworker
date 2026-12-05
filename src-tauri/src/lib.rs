@@ -718,6 +718,41 @@ fn clipboard_write_tool(workspace_root: String, text: String, confirmed: bool) -
     result
 }
 
+// ---- reminders (tools/reminders.rs); the notifier thread starts in setup() ----
+
+#[tauri::command]
+fn set_reminder_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<tools::reminders::SetReminderResult, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let text: String = args.get("text").and_then(|v| v.as_str()).unwrap_or("").chars().take(80).collect();
+    let action = format!("set_reminder: \"{}\" at {}", text, args.get("when").and_then(|v| v.as_str()).unwrap_or("?"));
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    let result = tools::reminders::set_reminder(&workspace_root, &args);
+    log_action(&ws, &PermissionTier::Mutating, &action, result.is_ok(), &match &result {
+        Ok(r) => format!("#{} due {} ({})", r.reminder.id, r.reminder.due, r.reminder.repeat),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
+#[tauri::command]
+fn list_reminders_tool(workspace_root: String) -> Result<tools::reminders::ListResult, String> {
+    let _ws = Workspace::new(&workspace_root)?;
+    tools::reminders::list_reminders()
+}
+
+#[tauri::command]
+fn cancel_reminder_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<tools::reminders::ReminderView, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let action = format!("cancel_reminder: #{}", args.get("id").map(|v| v.to_string()).unwrap_or_default());
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    let result = tools::reminders::cancel_reminder(&args);
+    log_action(&ws, &PermissionTier::Mutating, &action, result.is_ok(), &match &result {
+        Ok(r) => format!("cancelled \"{}\"", r.text),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
 // ---- Windows settings (tools/win_settings.rs) ----
 
 #[tauri::command]
@@ -1474,6 +1509,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(Arc::new(RunningCommands::default()))
         .setup(|app| {
             // desktop app: send only the tools a goal needs (benchmark keeps all tools)
@@ -1486,6 +1522,16 @@ pub fn run() {
             let handle = app.handle().clone();
             agent::events::set_sink(Box::new(move |e| {
                 let _ = handle.emit("agent-event", e);
+            }));
+            // reminders: a background check every 15 s -> Windows notification
+            // (+ "reminder-fired" event so the app can show it too)
+            let notify_handle = app.handle().clone();
+            tools::reminders::start_scheduler(Box::new(move |title, body| {
+                use tauri_plugin_notification::NotificationExt;
+                if let Err(e) = notify_handle.notification().builder().title(title).body(body).show() {
+                    eprintln!("Warning: reminder notification failed: {}", e);
+                }
+                let _ = notify_handle.emit("reminder-fired", serde_json::json!({ "title": title, "body": body }));
             }));
             Ok(())
         })
@@ -1541,6 +1587,9 @@ pub fn run() {
             clipboard_write_tool,
             take_screenshot_tool,
             get_settings_tool,
+            set_reminder_tool,
+            list_reminders_tool,
+            cancel_reminder_tool,
             change_setting_tool,
             image_info_tool,
             read_image_text_tool,

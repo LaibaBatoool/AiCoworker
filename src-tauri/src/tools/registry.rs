@@ -517,6 +517,32 @@ pub fn all_tool_schemas() -> Vec<ToolSchema> {
             }),
         ),
         tool(
+            "set_reminder",
+            "Set a reminder: a Windows notification pops up at that time with the text (while AI CoWorker is running; a reminder missed while the app was closed shows when it starts again). A reminder only shows text — it can't run anything later. Use the user's local time from the [Clock] line.",
+            "mutating",
+            json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "What to remind about, short (max 200 characters), e.g. \"Submit the FYP report\"." },
+                    "when": { "type": "string", "description": "Local date and time \"YYYY-MM-DDTHH:MM\" (e.g. \"2026-12-06T09:00\"), or \"in 20 minutes\" / \"in 2 hours\" / \"tomorrow 9:00\"." },
+                    "repeat": { "type": "string", "enum": ["none", "daily", "weekdays", "weekly"], "description": "Default none." }
+                },
+                "required": ["text", "when"]
+            }),
+        ),
+        tool(
+            "list_reminders",
+            "List the reminders that are coming up (with ids and times) and the last few that already popped up.",
+            "safe",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        tool(
+            "cancel_reminder",
+            "Cancel a waiting reminder by its id (from list_reminders).",
+            "mutating",
+            json!({ "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"] }),
+        ),
+        tool(
             "get_settings",
             "Read this PC's everyday settings: dark/light theme, sound volume and mute, screen brightness (laptops), battery, power plan and the Wi-Fi network. Read before changing something, so you can tell the user what it was.",
             "safe",

@@ -152,6 +152,8 @@ function runAgent(t) {
       AICOWORKER_SEARCH_LOG: t.search ? path.join(ROOT, "workspaces", t.id, "search_calls.jsonl") : "",
       // get_settings / change_setting never touch the real PC in the benchmark
       AICOWORKER_SETTINGS_MOCK: path.join(ROOT, "workspaces", t.id, "settings_state.json"),
+      // reminders go to a per-task file, never into the app's real reminder list
+      AICOWORKER_REMINDERS_MOCK: path.join(ROOT, "workspaces", t.id, "reminders.json"),
     },
     encoding: "utf8",
     timeout: (timeout + 60) * 1000,

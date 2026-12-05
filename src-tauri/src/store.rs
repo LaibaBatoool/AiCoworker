@@ -114,7 +114,19 @@ impl Store {
                  active_ms INTEGER NOT NULL DEFAULT 0,
                  recording TEXT NOT NULL DEFAULT ''
              );
-             CREATE INDEX IF NOT EXISTS runs_ws ON runs(workspace, id);",
+             CREATE INDEX IF NOT EXISTS runs_ws ON runs(workspace, id);
+             CREATE TABLE IF NOT EXISTS reminders (
+                 id INTEGER PRIMARY KEY,
+                 created_unix INTEGER NOT NULL,
+                 workspace TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 due_unix INTEGER NOT NULL,
+                 repeat TEXT NOT NULL DEFAULT 'none',
+                 status TEXT NOT NULL DEFAULT 'pending',
+                 fired_unix INTEGER,
+                 fire_count INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS reminders_due ON reminders(status, due_unix);",
         )
         .map_err(|e| format!("cannot create tables: {}", e))?;
         // a run still open when the app starts was cut off (app closed or crashed mid-run)
@@ -519,6 +531,93 @@ impl Store {
     }
 }
 
+// ---------- reminders (tools/reminders.rs decides WHEN; this only stores) ----------
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReminderRow {
+    pub id: i64,
+    pub created_unix: i64,
+    pub text: String,
+    pub due_unix: i64,
+    /// none | daily | weekdays | weekly
+    pub repeat: String,
+    /// pending | done | cancelled
+    pub status: String,
+    pub fired_unix: Option<i64>,
+    pub fire_count: i64,
+}
+
+const REM_COLS: &str = "id, created_unix, text, due_unix, repeat, status, fired_unix, fire_count";
+
+fn reminder_from(r: &rusqlite::Row) -> rusqlite::Result<ReminderRow> {
+    Ok(ReminderRow {
+        id: r.get(0)?,
+        created_unix: r.get(1)?,
+        text: r.get(2)?,
+        due_unix: r.get(3)?,
+        repeat: r.get(4)?,
+        status: r.get(5)?,
+        fired_unix: r.get(6)?,
+        fire_count: r.get(7)?,
+    })
+}
+
+impl Store {
+    pub fn reminder_add(&mut self, workspace: &str, text: &str, due_unix: i64, repeat: &str) -> Result<ReminderRow, String> {
+        self.conn
+            .execute(
+                "INSERT INTO reminders (created_unix, workspace, text, due_unix, repeat) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![now_unix(), workspace, text, due_unix, repeat],
+            )
+            .map_err(|e| e.to_string())?;
+        self.reminder(self.conn.last_insert_rowid())
+    }
+
+    pub fn reminder(&self, id: i64) -> Result<ReminderRow, String> {
+        self.conn
+            .query_row(&format!("SELECT {} FROM reminders WHERE id = ?1", REM_COLS), params![id], reminder_from)
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("There is no reminder #{}.", id))
+    }
+
+    /// Pending reminders (soonest first), then the `recent_done` latest finished ones.
+    pub fn reminders(&self, recent_done: i64) -> Result<Vec<ReminderRow>, String> {
+        let mut out = Vec::new();
+        for (sql, lim) in [
+            (format!("SELECT {} FROM reminders WHERE status = 'pending' ORDER BY due_unix ASC LIMIT ?1", REM_COLS), 500),
+            (format!("SELECT {} FROM reminders WHERE status != 'pending' ORDER BY COALESCE(fired_unix, created_unix) DESC LIMIT ?1", REM_COLS), recent_done.clamp(0, 100)),
+        ] {
+            let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![lim], reminder_from).map_err(|e| e.to_string())?;
+            out.extend(rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn reminder_set_status(&mut self, id: i64, status: &str) -> Result<ReminderRow, String> {
+        self.conn
+            .execute("UPDATE reminders SET status = ?2 WHERE id = ?1", params![id, status])
+            .map_err(|e| e.to_string())?;
+        self.reminder(id)
+    }
+
+    /// After a reminder fired: `next` = the next time for a repeating one, None = finished.
+    pub fn reminder_fired(&mut self, id: i64, fired_unix: i64, next: Option<i64>) -> Result<(), String> {
+        let r = match next {
+            Some(due) => self.conn.execute(
+                "UPDATE reminders SET fired_unix = ?2, fire_count = fire_count + 1, due_unix = ?3 WHERE id = ?1",
+                params![id, fired_unix, due],
+            ),
+            None => self.conn.execute(
+                "UPDATE reminders SET fired_unix = ?2, fire_count = fire_count + 1, status = 'done' WHERE id = ?1",
+                params![id, fired_unix],
+            ),
+        };
+        r.map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
 // ---------- the one store the app uses ----------
 
 static STORE: Mutex<Option<Result<Store, String>>> = Mutex::new(None);
@@ -607,6 +706,22 @@ pub fn run_actions(id: i64) -> Result<Vec<StoreRow>, String> {
     with_store(|s| s.run_actions(id))?
 }
 
+pub fn reminder_add(workspace: &str, text: &str, due_unix: i64, repeat: &str) -> Result<ReminderRow, String> {
+    with_store(|s| s.reminder_add(workspace, text, due_unix, repeat))?
+}
+
+pub fn reminders(recent_done: i64) -> Result<Vec<ReminderRow>, String> {
+    with_store(|s| s.reminders(recent_done))?
+}
+
+pub fn reminder_set_status(id: i64, status: &str) -> Result<ReminderRow, String> {
+    with_store(|s| s.reminder_set_status(id, status))?
+}
+
+pub fn reminder_fired(id: i64, fired_unix: i64, next: Option<i64>) -> Result<(), String> {
+    with_store(|s| s.reminder_fired(id, fired_unix, next))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,6 +736,31 @@ mod tests {
     /// A second connection = "a script running as the same user".
     fn outsider(path: &Path) -> Connection {
         Connection::open(path).unwrap()
+    }
+
+    #[test]
+    fn reminders_are_stored_listed_fired_and_cancelled() {
+        let p = temp_db("rem");
+        let mut s = Store::open(&p).unwrap();
+        let a = s.reminder_add("C:\\ws", "submit report", 2_000, "none").unwrap();
+        let b = s.reminder_add("C:\\ws", "drink water", 1_000, "daily").unwrap();
+        let c = s.reminder_add("C:\\ws", "call Ali", 3_000, "none").unwrap();
+        let list = s.reminders(5).unwrap();
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![b.id, a.id, c.id], "soonest first");
+        s.reminder_fired(a.id, 2_010, None).unwrap();
+        s.reminder_fired(b.id, 1_005, Some(87_400)).unwrap();
+        s.reminder_set_status(c.id, "cancelled").unwrap();
+        let (a2, b2) = (s.reminder(a.id).unwrap(), s.reminder(b.id).unwrap());
+        assert_eq!((a2.status.as_str(), a2.fire_count, a2.fired_unix), ("done", 1, Some(2_010)));
+        assert_eq!((b2.status.as_str(), b2.due_unix, b2.fire_count), ("pending", 87_400, 1));
+        let list = s.reminders(5).unwrap();
+        assert_eq!(list[0].id, b.id);
+        assert_eq!(list.len(), 3);
+        drop(s);
+        // survives a restart
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.reminder(b.id).unwrap().due_unix, 87_400);
+        assert!(s.reminder(999).unwrap_err().contains("#999"));
     }
 
     #[test]
