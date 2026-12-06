@@ -550,7 +550,6 @@ function App() {
     if (!pendingConfirmation) return;
     const { messages: msgs, tool_name } = pendingConfirmation;
     setPendingConfirmation(null);
-    finishRun("declined", `You declined "${tool_name}".`);
     setAgentStatus(`Approved "${tool_name}" — resuming...`);
     try {
       const next = await callAgentStep(msgs, true);
@@ -566,6 +565,7 @@ function App() {
     if (!pendingConfirmation) return;
     const { tool_name } = pendingConfirmation;
     setPendingConfirmation(null);
+    finishRun("declined", `You declined "${tool_name}".`);
     setAgentStatus(`You declined "${tool_name}". Click Run again to start a fresh attempt.`);
     setAgentRunning(false);
   }

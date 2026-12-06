@@ -71,6 +71,8 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     ("schedule", "scheduled tasks the agent runs by itself later or regularly", &[
         "schedule", "scheduled", "every day", "every morning", "every evening", "every week", "every weekday", "every monday",
         "each day", "each morning", "daily", "weekly", "automatically every", "automate", "recurring",
+        // one-off "do it later" (live test: "In 3 minutes, list the files…" loaded no schedule tool, so it ran at once)
+        "minute", "in an hour", "in 1 hour", "in 2 hours", "in 3 hours", "hours from now", "later today", "tonight", "tomorrow",
     ]),
     ("reminders", "reminders with Windows notifications", &[
         "remind", "reminder", "reminders", "alarm", "notify me", "notification", "don't let me forget", "dont let me forget",
@@ -307,6 +309,8 @@ mod tests {
         assert_eq!(group_of("set_reminder"), "reminders");
         assert!(active_groups(&all(), &[user("Every weekday at 8, summarise the inbox folder into today.md")]).contains("schedule"));
         assert_eq!(group_of("schedule_task"), "schedule");
+        assert!(active_groups(&all(), &[user("In 3 minutes, list the files in this workspace and write them to files.txt")]).contains("schedule"));
+        assert!(active_groups(&all(), &[user("Tomorrow at 9, make a PDF of my notes")]).contains("schedule"));
         assert_eq!(group_of("web_search"), "web");
         let on = active_groups(&all(), &[user("Use the weather tool to get the weather for Lahore")]);
         assert!(on.contains("connections"), "MCP words come from the tool names");
