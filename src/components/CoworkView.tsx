@@ -4,6 +4,7 @@ import PermissionDialog from "./PermissionDialog";
 import StatusOrb, { type OrbState } from "./StatusOrb";
 import Markdown from "./Markdown";
 import HelloToggle from "./HelloToggle";
+import VoiceButton, { SpeakButton } from "./VoiceButton";
 
 interface ToolCallFunction {
   name: string;
@@ -178,6 +179,7 @@ export default function CoworkView({
           <button className="run-button" disabled={!canRun} onClick={onStart}>
             {agentRunning ? "Running..." : "Run"}
           </button>
+          <VoiceButton disabled={agentRunning} onText={(t) => setAgentGoal(agentGoal.trim() ? `${agentGoal.trim()} ${t}` : t)} />
           <button className="advanced-toggle" onClick={() => setShowAdvanced((s) => !s)}>
             {showAdvanced ? "Hide advanced" : "Advanced"}
           </button>
@@ -222,7 +224,7 @@ export default function CoworkView({
         </div>
       )}
 
-         {agentFinalAnswer && <div className="final-answer-card"><Markdown text={agentFinalAnswer} /></div>}
+         {agentFinalAnswer && <div className="final-answer-card"><Markdown text={agentFinalAnswer} /><SpeakButton text={agentFinalAnswer} /></div>}
 
       {pendingConfirmation && (
         <PermissionDialog

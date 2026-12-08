@@ -660,7 +660,7 @@ fn is_external_source(tool: &str) -> bool {
     tool.starts_with("mcp__")
         || matches!(
             tool,
-            "fetch_url" | "web_search" | "get_settings" | "list_windows" | "list_processes" | "clipboard_read" | "take_screenshot" | "read_image_text" | "describe_image"
+            "fetch_url" | "web_search" | "get_settings" | "transcribe_audio" | "list_windows" | "list_processes" | "clipboard_read" | "take_screenshot" | "read_image_text" | "describe_image"
         )
 }
 

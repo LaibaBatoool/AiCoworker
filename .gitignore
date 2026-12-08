@@ -28,3 +28,5 @@ benchmark/.mcp-email.json
 mcp-servers/email/node_modules/
 benchmark/.mcp-cal.json
 benchmark/.mcp-notes.json
+# local whisper.cpp binary + model (large, downloaded by each user)
+src-tauri/whisper/

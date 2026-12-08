@@ -68,6 +68,9 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "screen", "screenshot", "clipboard", "copied", "paste", "window", "windows", "running", "process", "processes",
         "close", "quit", "ram", "cpu", "disk space", "storage", "battery", "slow", "laptop", "computer", "my pc", "system info",
     ]),
+    ("audio", "transcribe speech in .wav recordings (local whisper)", &[
+        "transcribe", "transcript", "transcription", "audio", "recording", "recorded", ".wav", "voice note", "voice memo", "speech to text",
+    ]),
     ("schedule", "scheduled tasks the agent runs by itself later or regularly", &[
         "schedule", "scheduled", "every day", "every morning", "every evening", "every week", "every weekday", "every monday",
         "each day", "each morning", "daily", "weekly", "automatically every", "automate", "recurring",
@@ -109,6 +112,7 @@ pub fn group_of(tool: &str) -> &'static str {
         "get_settings" | "change_setting" => "settings",
         "set_reminder" | "list_reminders" | "cancel_reminder" => "reminders",
         "schedule_task" | "list_scheduled_tasks" | "update_scheduled_task" => "schedule",
+        "transcribe_audio" => "audio",
         "system_info" | "list_processes" | "list_windows" | "close_app" | "clipboard_read" | "clipboard_write" | "take_screenshot" => "desktop",
         _ => "core",
     }
@@ -309,6 +313,8 @@ mod tests {
         assert_eq!(group_of("set_reminder"), "reminders");
         assert!(active_groups(&all(), &[user("Every weekday at 8, summarise the inbox folder into today.md")]).contains("schedule"));
         assert_eq!(group_of("schedule_task"), "schedule");
+        assert!(active_groups(&all(), &[user("Transcribe lecture-5.wav into notes.md")]).contains("audio"));
+        assert_eq!(group_of("transcribe_audio"), "audio");
         assert!(active_groups(&all(), &[user("In 3 minutes, list the files in this workspace and write them to files.txt")]).contains("schedule"));
         assert!(active_groups(&all(), &[user("Tomorrow at 9, make a PDF of my notes")]).contains("schedule"));
         assert_eq!(group_of("web_search"), "web");

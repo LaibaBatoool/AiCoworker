@@ -33,6 +33,7 @@ pub const SYSTEM_PROMPT: &str = concat!(
     "for renaming or moving many files, call bulk_rename or organize_files with dry_run=true first, show the user the plan, then do it. ",
     "For 'remind me…' use set_reminder with the local time from the [Clock] line (it only shows a notification; ",
     "it can't run tasks later), and confirm the exact day and time to the user. ",
+    "To turn a .wav recording into text use transcribe_audio (local, offline). ",
     "If the user wants the agent itself to do something at a later time or regularly (in 10 minutes, tonight, tomorrow at 9, every morning…), do NOT do it now: use schedule_task with the goal written as a complete request, and tell the user that during a scheduled run anything needing approval is declined automatically. ",
     "To change dark/light mode, volume, mute, brightness or the power plan use change_setting (read get_settings first and tell the user the old value); ",
     "never use execute_command for settings, and say plainly that the firewall, antivirus, Wi-Fi/Bluetooth switches and accounts can't be changed by you. ",

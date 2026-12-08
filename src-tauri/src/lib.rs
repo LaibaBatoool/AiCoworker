@@ -718,6 +718,57 @@ fn clipboard_write_tool(workspace_root: String, text: String, confirmed: bool) -
     result
 }
 
+// ---- voice (tools/voice.rs): local whisper.cpp, nothing leaves the PC ----
+
+/// Is whisper-cli + a model in place? (the app shows the setup hint if not)
+#[tauri::command]
+fn voice_setup_tool() -> tools::voice::VoiceSetup {
+    tools::voice::setup()
+}
+
+#[tauri::command]
+fn voice_start_tool() -> Result<tools::voice::RecordingState, String> {
+    tools::voice::start_recording()
+}
+
+#[tauri::command]
+fn voice_state_tool() -> tools::voice::RecordingState {
+    tools::voice::recording_state()
+}
+
+/// Stops the microphone and transcribes (seconds of CPU work, so off the UI thread).
+/// The text only goes into the goal box: the user reads it and presses Run.
+#[tauri::command]
+async fn voice_stop_tool(language: Option<String>, translate: bool) -> Result<tools::voice::Transcript, String> {
+    tauri::async_runtime::spawn_blocking(move || tools::voice::stop_and_transcribe(language.as_deref(), translate))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn voice_cancel_tool() {
+    tools::voice::cancel_recording()
+}
+
+/// Safe: transcribe a .wav file in the workspace (agent tool). The text is
+/// spotlighted as untrusted by the orchestrator (spoken instructions are still instructions).
+#[tauri::command]
+fn transcribe_audio_tool(workspace_root: String, args: serde_json::Value) -> Result<tools::voice::Transcript, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let rel = args.get("relative_path").and_then(|v| v.as_str()).ok_or("Missing required argument 'relative_path'")?;
+    let result = tools::voice::transcribe_audio(
+        &ws,
+        rel,
+        args.get("language").and_then(|v| v.as_str()),
+        args.get("translate_to_english").and_then(|v| v.as_bool()).unwrap_or(false),
+    );
+    log_action(&ws, &PermissionTier::Safe, &format!("transcribe_audio: {}", rel), result.is_ok(), &match &result {
+        Ok(t) => format!("{} s of audio, {} characters, {} s", t.audio_seconds, t.text.chars().count(), t.took_seconds),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
 // ---- scheduled agent runs (tools/schedules.rs); the scheduler starts in setup() ----
 
 /// The model and the typed API key of this session, kept IN MEMORY ONLY so a
@@ -1762,6 +1813,12 @@ pub fn run() {
             get_settings_tool,
             set_reminder_tool,
             system_prompt_tool,
+            voice_setup_tool,
+            voice_start_tool,
+            voice_state_tool,
+            voice_stop_tool,
+            voice_cancel_tool,
+            transcribe_audio_tool,
             schedule_task_tool,
             list_scheduled_tasks_tool,
             update_scheduled_task_tool,
