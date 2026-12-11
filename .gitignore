@@ -30,3 +30,4 @@ benchmark/.mcp-cal.json
 benchmark/.mcp-notes.json
 # local whisper.cpp binary + model (large, downloaded by each user)
 src-tauri/whisper/
+src-tauri/ffmpeg/

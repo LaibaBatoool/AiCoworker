@@ -769,6 +769,43 @@ fn transcribe_audio_tool(workspace_root: String, args: serde_json::Value) -> Res
     result
 }
 
+/// Safe: facts about a video or audio file (length, size, resolution, sound).
+#[tauri::command]
+fn video_info_tool(workspace_root: String, args: serde_json::Value) -> Result<tools::video::VideoInfo, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let rel = args.get("relative_path").and_then(|v| v.as_str()).ok_or("Missing required argument 'relative_path'")?;
+    let result = tools::video::video_info(&ws, rel);
+    log_action(&ws, &PermissionTier::Safe, &format!("video_info: {}", rel), result.is_ok(), &match &result {
+        Ok(i) => format!("{}, {} MB", i.duration, i.size_mb),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
+/// Safe: a timestamped transcript of a video/audio file (local ffmpeg + whisper),
+/// one page at a time. Spotlighted as untrusted by the orchestrator.
+#[tauri::command]
+fn transcribe_video_tool(workspace_root: String, args: serde_json::Value) -> Result<tools::video::VideoTranscript, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let rel = args.get("relative_path").and_then(|v| v.as_str()).ok_or("Missing required argument 'relative_path'")?;
+    let s = |k: &str| args.get(k).and_then(|v| v.as_str());
+    let result = tools::video::transcribe_video(
+        &ws,
+        rel,
+        s("language"),
+        args.get("translate_to_english").and_then(|v| v.as_bool()).unwrap_or(false),
+        s("start"),
+        s("end"),
+        s("view"),
+        args.get("scene_changes").and_then(|v| v.as_bool()).unwrap_or(false),
+    );
+    log_action(&ws, &PermissionTier::Safe, &format!("transcribe_video: {}", rel), result.is_ok(), &match &result {
+        Ok(t) => format!("{} long, {} view, {} characters, {} s", t.duration, t.view, t.transcript.chars().count(), t.took_seconds),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
 // ---- scheduled agent runs (tools/schedules.rs); the scheduler starts in setup() ----
 
 /// The model and the typed API key of this session, kept IN MEMORY ONLY so a
@@ -1819,6 +1856,8 @@ pub fn run() {
             voice_stop_tool,
             voice_cancel_tool,
             transcribe_audio_tool,
+            video_info_tool,
+            transcribe_video_tool,
             schedule_task_tool,
             list_scheduled_tasks_tool,
             update_scheduled_task_tool,

@@ -213,6 +213,8 @@ pub fn dispatch_tool_call(
         "clipboard_write" => crate::clipboard_write_tool(ws, get_str(args, "text")?, confirmed).and_then(to_value),
         "get_settings" => crate::get_settings_tool(ws),
         "transcribe_audio" => crate::transcribe_audio_tool(ws, args.clone()).and_then(to_value),
+        "video_info" => crate::video_info_tool(ws, args.clone()).and_then(to_value),
+        "transcribe_video" => crate::transcribe_video_tool(ws, args.clone()).and_then(to_value),
         "schedule_task" => crate::schedule_task_tool(ws, args.clone(), confirmed).and_then(to_value),
         "list_scheduled_tasks" => crate::list_scheduled_tasks_tool(ws).and_then(to_value),
         "update_scheduled_task" => crate::update_scheduled_task_tool(ws, args.clone(), confirmed).and_then(to_value),

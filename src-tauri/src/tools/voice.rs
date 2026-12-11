@@ -26,6 +26,10 @@ const MAX_AUDIO_SECS: f64 = 60.0 * 60.0;
 const WHISPER_TIMEOUT_SECS: u64 = 600;
 const MAX_TEXT_CHARS: usize = 40_000;
 
+/// Tests that change AICOWORKER_WHISPER_DIR / AICOWORKER_VIDEO_MOCK run one at a time.
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 // ---------------------------------------------------------------
 // WAV reading + conversion to 16 kHz mono 16-bit (pure, unit-tested)
 // ---------------------------------------------------------------
@@ -274,7 +278,7 @@ pub struct Transcript {
     pub note: Option<String>,
 }
 
-fn language_arg(language: Option<&str>) -> Result<String, String> {
+pub(crate) fn language_arg(language: Option<&str>) -> Result<String, String> {
     let l = language.unwrap_or("auto").trim().to_lowercase();
     let code = match l.as_str() {
         "" | "auto" => "auto",
@@ -323,11 +327,43 @@ pub fn transcribe_wav_bytes(bytes: &[u8], language: Option<&str>, translate: boo
 }
 
 fn run_whisper(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, audio_seconds: f64) -> Result<Transcript, String> {
+    let model = s.model.clone().unwrap_or_default();
+    let english_only = model.to_lowercase().contains(".en");
+    let started = Instant::now();
+    let stdout = run_whisper_raw(s, wav, lang, translate, false, WHISPER_TIMEOUT_SECS)?;
+    let mut text = clean_transcript(&stdout);
+    let mut note = None;
+    if text.chars().count() > MAX_TEXT_CHARS {
+        text = text.chars().take(MAX_TEXT_CHARS).collect();
+        note = Some("The transcript was cut at 40,000 characters.".into());
+    }
+    if text.is_empty() {
+        note = Some("No words were recognised (it may have been noise, or a language the model doesn't know).".into());
+    }
+    Ok(Transcript {
+        text,
+        audio_seconds: (audio_seconds * 10.0).round() / 10.0,
+        took_seconds: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+        model: Path::new(&model).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        language: lang.to_string(),
+        translated: translate && !english_only,
+        note,
+    })
+}
+
+/// Runs whisper-cli and returns its stdout. `timestamps` = keep the
+/// "[00:00:01.000 --> 00:00:04.000]" prefix on every line (video timelines);
+/// without it whisper prints plain text (-nt). Shared with tools/video.rs.
+pub(crate) fn run_whisper_raw(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, timestamps: bool, timeout_secs: u64) -> Result<String, String> {
     let (cli, model) = (s.cli.clone().unwrap_or_default(), s.model.clone().unwrap_or_default());
     let threads = std::thread::available_parallelism().map(|n| n.get().clamp(1, 8)).unwrap_or(4).to_string();
     let english_only = model.to_lowercase().contains(".en");
     let mut cmd = Command::new(&cli);
-    cmd.arg("-m").arg(&model).arg("-f").arg(wav).arg("-l").arg(if english_only { "en" } else { lang }).args(["-nt", "-np", "-t", &threads]);
+    cmd.arg("-m").arg(&model).arg("-f").arg(wav).arg("-l").arg(if english_only { "en" } else { lang });
+    if !timestamps {
+        cmd.arg("-nt");
+    }
+    cmd.args(["-np", "-t", &threads]);
     if translate && !english_only {
         cmd.arg("-tr");
     }
@@ -351,9 +387,9 @@ fn run_whisper(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, audio_se
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
             break st;
         }
-        if started.elapsed() > Duration::from_secs(WHISPER_TIMEOUT_SECS) {
+        if started.elapsed() > Duration::from_secs(timeout_secs) {
             let _ = child.kill();
-            return Err("Transcription took longer than 10 minutes and was stopped (try a smaller model like ggml-base.bin).".into());
+            return Err(format!("Transcription took longer than {} minutes and was stopped (try a smaller model like ggml-base.bin, or a shorter part).", timeout_secs / 60));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -363,24 +399,7 @@ fn run_whisper(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, audio_se
         let last: String = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(300).collect();
         return Err(format!("whisper-cli failed ({}): {}", status, last));
     }
-    let mut text = clean_transcript(&stdout);
-    let mut note = None;
-    if text.chars().count() > MAX_TEXT_CHARS {
-        text = text.chars().take(MAX_TEXT_CHARS).collect();
-        note = Some("The transcript was cut at 40,000 characters.".into());
-    }
-    if text.is_empty() {
-        note = Some("No words were recognised (it may have been noise, or a language the model doesn't know).".into());
-    }
-    Ok(Transcript {
-        text,
-        audio_seconds: (audio_seconds * 10.0).round() / 10.0,
-        took_seconds: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-        model: Path::new(&model).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-        language: lang.to_string(),
-        translated: translate && !english_only,
-        note,
-    })
+    Ok(stdout)
 }
 
 /// Agent tool: transcribe a .wav file inside the workspace (safe tier).
@@ -590,6 +609,7 @@ mod tests {
     #[test]
     fn voice_whisper_is_called_with_the_right_arguments_and_audio_is_deleted() {
         use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("aicw_whisper_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

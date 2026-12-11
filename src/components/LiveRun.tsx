@@ -14,6 +14,7 @@ import CalendarStage, { calTool, describeCal, calIcon } from "./CalendarStage";
 import NotesStage, { notesTool, describeNotes, notesIcon } from "./NotesStage";
 import DesktopStage, { DESKTOP_TOOLS, describeDesktop, desktopIcon } from "./DesktopStage";
 import ImageStage, { IMAGE_TOOLS, describeImage, imageIcon, Thumb } from "./ImageStage";
+import VideoStage, { VIDEO_TOOLS, describeVideo, videoIcon } from "./VideoStage";
 
 // ---------- types ----------
 type AgentEvent =
@@ -180,6 +181,7 @@ function describe(name: string, a: any): string {
     default:
       if (DESKTOP_TOOLS.includes(name)) return describeDesktop(name, a);
       if (IMAGE_TOOLS.includes(name)) return describeImage(name, a);
+      if (VIDEO_TOOLS.includes(name)) return describeVideo(name, a);
       if (emailTool(name)) return describeEmail(emailTool(name)!, a);
       if (calTool(name)) return describeCal(calTool(name)!, a);
                if (notesTool(name)) return describeNotes(notesTool(name)!, a);
@@ -194,6 +196,7 @@ function describe(name: string, a: any): string {
 function icon(name: string): string {
   if (DESKTOP_TOOLS.includes(name)) return desktopIcon(name);
   if (IMAGE_TOOLS.includes(name)) return imageIcon(name);
+  if (VIDEO_TOOLS.includes(name)) return videoIcon(name);
   if (emailTool(name)) return emailIcon(emailTool(name)!);
   if (calTool(name)) return calIcon(calTool(name)!);
        if (notesTool(name)) return notesIcon(notesTool(name)!);
@@ -1166,6 +1169,7 @@ function Stage({ card, root }: { card: Card; root: string }) {
     default:
       if (DESKTOP_TOOLS.includes(card.name)) return <DesktopStage card={card} />;
       if (IMAGE_TOOLS.includes(card.name)) return <ImageStage card={card} workspaceRoot={root} />;
+      if (VIDEO_TOOLS.includes(card.name)) return <VideoStage key={card.id} card={card} />;
       if (emailTool(card.name)) return <EmailStage card={card} />;
       if (calTool(card.name)) return <CalendarStage card={card} />;
                if (notesTool(card.name)) return <NotesStage card={card} />;

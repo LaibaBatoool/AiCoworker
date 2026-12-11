@@ -157,6 +157,8 @@ function runAgent(t) {
       // scheduled tasks too; "unattended" tasks run exactly like a scheduled run
       AICOWORKER_SCHEDULES_MOCK: path.join(ROOT, "workspaces", t.id, "schedules.json"),
       AICOWORKER_UNATTENDED: t.unattended ? "1" : "",
+      // video_info / transcribe_video answer from a per-task mock (missing file = "not set up")
+      AICOWORKER_VIDEO_MOCK: path.join(ROOT, "workspaces", t.id, "video_mock.json"),
     },
     encoding: "utf8",
     timeout: (timeout + 60) * 1000,
