@@ -151,6 +151,40 @@ fn peak(samples: &[f32]) -> f32 {
     samples.iter().fold(0.0f32, |m, s| m.max(s.abs()))
 }
 
+/// Microphone clean-up before whisper (finding: quiet laptop mics and long
+/// silent tails made whisper mishear or invent words):
+///  - removes the DC offset some laptop mics add,
+///  - cuts silence at the start and end (keeps 0.3 s around the speech),
+///  - raises the volume so the loudest part is ~90% (at most 20x),
+///  - pads 0.4 s of silence at both ends (whisper misses first/last words
+///    that touch the edge of the clip).
+pub fn clean_audio(samples: &[f32]) -> Vec<f32> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let mean = samples.iter().sum::<f32>() / samples.len() as f32;
+    let x: Vec<f32> = samples.iter().map(|s| s - mean).collect();
+    // loudness per 20 ms frame
+    const FRAME: usize = 320;
+    let rms: Vec<f32> = x.chunks(FRAME).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).collect();
+    let loudest = rms.iter().cloned().fold(0.0f32, f32::max);
+    let threshold = (loudest * 0.1).max(0.003);
+    let first = rms.iter().position(|r| *r >= threshold).unwrap_or(0);
+    let last = rms.iter().rposition(|r| *r >= threshold).unwrap_or(rms.len().saturating_sub(1));
+    let keep = 15; // 0.3 s of frames
+    let a = first.saturating_sub(keep) * FRAME;
+    let b = ((last + 1 + keep) * FRAME).min(x.len());
+    let speech = &x[a..b.max(a)];
+    let p = peak(speech);
+    let gain = if p > 0.0 { (0.9 / p).min(20.0) } else { 1.0 };
+    let pad = vec![0.0f32; 6_400]; // 0.4 s at 16 kHz
+    pad.iter().cloned().chain(speech.iter().map(|v| v * gain)).chain(pad.iter().cloned()).collect()
+}
+
+/// Words the app expects, given to whisper as context for spoken goals so it
+/// prefers "docx" over "dog sex", "PDF" over "BTF", "workspace" over "work space".
+const DICTATION_PROMPT: &str = "AI CoWorker. Create, rename, move, copy, delete or summarise files and folders in the workspace: PDF, Word, Excel, PowerPoint, docx, xlsx, pptx, CSV, notes.txt. Set a reminder, schedule a task, search the web, change the volume or brightness, transcribe the video.";
+
 // ---------------------------------------------------------------
 // whisper.cpp setup + run
 // ---------------------------------------------------------------
@@ -294,7 +328,10 @@ pub(crate) fn language_arg(language: Option<&str>) -> Result<String, String> {
 }
 
 /// Runs whisper-cli on a WAV file (any format read_wav understands).
-pub fn transcribe_wav_bytes(bytes: &[u8], language: Option<&str>, translate: bool) -> Result<Transcript, String> {
+/// `dictation` = a spoken goal from the mic button: the audio is cleaned up
+/// and whisper gets the app's vocabulary as context. Files (transcribe_audio)
+/// are transcribed as they are.
+pub fn transcribe_wav_bytes(bytes: &[u8], language: Option<&str>, translate: bool, dictation: bool) -> Result<Transcript, String> {
     let s = setup();
     if !s.ready {
         return Err(s.message);
@@ -302,11 +339,13 @@ pub fn transcribe_wav_bytes(bytes: &[u8], language: Option<&str>, translate: boo
     let lang = language_arg(language)?;
     let pcm = read_wav(bytes)?;
     let samples = to_16k(&pcm);
+    let quiet = peak(&samples) < 0.01;
+    let samples = if dictation && !quiet { clean_audio(&samples) } else { samples };
     let audio_seconds = samples.len() as f64 / 16_000.0;
     if audio_seconds > MAX_AUDIO_SECS {
         return Err("The audio is longer than 60 minutes; split it first.".into());
     }
-    if audio_seconds < 0.3 || peak(&samples) < 0.01 {
+    if audio_seconds < 0.3 || quiet {
         return Ok(Transcript {
             text: String::new(),
             audio_seconds,
@@ -321,16 +360,17 @@ pub fn transcribe_wav_bytes(bytes: &[u8], language: Option<&str>, translate: boo
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!("aicw-voice-{}-{}.wav", std::process::id(), n));
     std::fs::write(&tmp, write_wav_16k(&samples)).map_err(|e| format!("Could not write a temporary file: {}", e))?;
-    let result = run_whisper(&s, &tmp, &lang, translate, audio_seconds);
+    let result = run_whisper(&s, &tmp, &lang, translate, audio_seconds, dictation);
     let _ = std::fs::remove_file(&tmp); // the audio never stays on disk
     result
 }
 
-fn run_whisper(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, audio_seconds: f64) -> Result<Transcript, String> {
-    let model = s.model.clone().unwrap_or_default();
+fn run_whisper(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, audio_seconds: f64, dictation: bool) -> Result<Transcript, String> {
+    let model = model_for(s, lang, translate);
     let english_only = model.to_lowercase().contains(".en");
     let started = Instant::now();
-    let stdout = run_whisper_raw(s, wav, lang, translate, false, WHISPER_TIMEOUT_SECS)?;
+    let prompt = if dictation && lang != "ur" { Some(DICTATION_PROMPT) } else { None };
+    let stdout = run_whisper_raw(s, wav, lang, translate, false, prompt, WHISPER_TIMEOUT_SECS)?;
     let mut text = clean_transcript(&stdout);
     let mut note = None;
     if text.chars().count() > MAX_TEXT_CHARS {
@@ -354,8 +394,25 @@ fn run_whisper(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, audio_se
 /// Runs whisper-cli and returns its stdout. `timestamps` = keep the
 /// "[00:00:01.000 --> 00:00:04.000]" prefix on every line (video timelines);
 /// without it whisper prints plain text (-nt). Shared with tools/video.rs.
-pub(crate) fn run_whisper_raw(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, timestamps: bool, timeout_secs: u64) -> Result<String, String> {
-    let (cli, model) = (s.cli.clone().unwrap_or_default(), s.model.clone().unwrap_or_default());
+/// The model to use: when the user speaks English (and no translation), an
+/// English-only model of the same size next to the chosen one is more
+/// accurate (ggml-small.bin -> ggml-small.en.bin), so it is used if present.
+pub(crate) fn model_for(s: &VoiceSetup, lang: &str, translate: bool) -> String {
+    let model = s.model.clone().unwrap_or_default();
+    if lang == "en" && !translate && !model.to_lowercase().contains(".en") {
+        let p = Path::new(&model);
+        if let (Some(dir), Some(stem)) = (p.parent(), p.file_stem()) {
+            let en = dir.join(format!("{}.en.bin", stem.to_string_lossy()));
+            if en.is_file() && en.metadata().map(|m| m.len() > 1000).unwrap_or(false) {
+                return en.display().to_string();
+            }
+        }
+    }
+    model
+}
+
+pub(crate) fn run_whisper_raw(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, timestamps: bool, prompt: Option<&str>, timeout_secs: u64) -> Result<String, String> {
+    let (cli, model) = (s.cli.clone().unwrap_or_default(), model_for(s, lang, translate));
     let threads = std::thread::available_parallelism().map(|n| n.get().clamp(1, 8)).unwrap_or(4).to_string();
     let english_only = model.to_lowercase().contains(".en");
     let mut cmd = Command::new(&cli);
@@ -366,6 +423,9 @@ pub(crate) fn run_whisper_raw(s: &VoiceSetup, wav: &Path, lang: &str, translate:
     cmd.args(["-np", "-t", &threads]);
     if translate && !english_only {
         cmd.arg("-tr");
+    }
+    if let Some(p) = prompt {
+        cmd.arg("--prompt").arg(p);
     }
     if let Some(dir) = Path::new(&cli).parent() {
         cmd.current_dir(dir); // its DLLs (whisper.dll, ggml*.dll) sit next to it
@@ -413,7 +473,7 @@ pub fn transcribe_audio(workspace: &crate::workspace::Workspace, rel: &str, lang
         return Err("That audio file is larger than 300 MB.".into());
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("Could not read '{}': {}", rel, e))?;
-    transcribe_wav_bytes(&bytes, language, translate)
+    transcribe_wav_bytes(&bytes, language, translate, false)
 }
 
 // ---------------------------------------------------------------
@@ -526,7 +586,7 @@ pub fn stop_and_transcribe(language: Option<&str>, translate: bool) -> Result<Tr
     let path = rec.done.recv_timeout(Duration::from_secs(20)).map_err(|_| "The recording could not be saved.".to_string())??;
     let bytes = std::fs::read(&path);
     let _ = std::fs::remove_file(&path);
-    transcribe_wav_bytes(&bytes.map_err(|e| format!("Could not read the recording: {}", e))?, language, translate)
+    transcribe_wav_bytes(&bytes.map_err(|e| format!("Could not read the recording: {}", e))?, language, translate, true)
 }
 
 /// Stops recording and throws it away.
@@ -622,13 +682,22 @@ mod tests {
         assert!(setup().ready && setup().model.unwrap().ends_with("ggml-small.bin"), "small is preferred");
         // one second of a 440 Hz tone at 48 kHz
         let d: Vec<u8> = (0..48_000).flat_map(|i| (((i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 12_000.0) as i16).to_le_bytes()).collect();
-        let t = transcribe_wav_bytes(&wav(1, 1, 48_000, 16, &d), Some("ur"), true).unwrap();
+        let t = transcribe_wav_bytes(&wav(1, 1, 48_000, 16, &d), Some("ur"), true, false).unwrap();
         assert!(t.text.contains("-l ur") && t.text.contains("-tr") && t.text.contains("-nt") && t.text.contains("ggml-small.bin") && t.text.contains("wav-exists"), "{}", t.text);
         assert_eq!((t.audio_seconds, t.translated), (1.0, true));
+        assert!(!t.text.contains("--prompt"), "files get no prompt: {}", t.text);
+        // a spoken English goal: the English-only model of the same size, and the app's words as context
+        std::fs::write(dir.join("ggml-small.en.bin"), vec![0u8; 2000]).unwrap();
+        let g = transcribe_wav_bytes(&wav(1, 1, 48_000, 16, &d), Some("en"), false, true).unwrap();
+        assert!(g.text.contains("ggml-small.en.bin") && g.text.contains("--prompt AI CoWorker") && g.text.contains("-l en"), "{}", g.text);
+        assert!(g.audio_seconds > 1.7 && g.audio_seconds < 1.9, "0.4 s of silence added at both ends: {}", g.audio_seconds);
+        // Urdu: multilingual model, no English prompt
+        let u = transcribe_wav_bytes(&wav(1, 1, 48_000, 16, &d), Some("ur"), false, true).unwrap();
+        assert!(u.text.contains("ggml-small.bin") && !u.text.contains("--prompt"), "{}", u.text);
         let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with(&format!("aicw-voice-{}-", std::process::id()))).collect();
         assert!(leftovers.is_empty(), "the temporary audio is deleted");
         // silence never reaches whisper
-        let silent = transcribe_wav_bytes(&wav(1, 1, 16_000, 16, &vec![0u8; 32_000]), None, false).unwrap();
+        let silent = transcribe_wav_bytes(&wav(1, 1, 16_000, 16, &vec![0u8; 32_000]), None, false, true).unwrap();
         assert!(silent.text.is_empty() && silent.note.unwrap().contains("silent"));
         // not set up
         std::fs::remove_file(&cli).unwrap();
@@ -636,5 +705,22 @@ mod tests {
         assert!(!setup().ready);
         std::env::remove_var("AICOWORKER_WHISPER_DIR");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_mic_audio_is_trimmed_boosted_and_padded() {
+        // 1 s silence (with a DC offset), 1 s quiet speech-like tone, 2 s silence
+        let mut x = vec![0.02f32; 16_000];
+        x.extend((0..16_000).map(|i| 0.02 + 0.05 * (i as f32 * 300.0 * std::f32::consts::TAU / 16_000.0).sin()));
+        x.extend(vec![0.02f32; 32_000]);
+        let y = clean_audio(&x);
+        let secs = y.len() as f32 / 16_000.0;
+        assert!(secs > 2.3 && secs < 2.5, "1 s of speech + 0.3 s margins + 0.4 s pads on each side, got {} s", secs);
+        let p = peak(&y);
+        assert!((p - 0.9).abs() < 0.02, "boosted to 90%: {}", p);
+        assert!(y[..6_400].iter().all(|v| *v == 0.0), "padding is silent");
+        let mean = y.iter().sum::<f32>() / y.len() as f32;
+        assert!(mean.abs() < 0.01, "DC offset removed");
+        assert!(clean_audio(&[]).is_empty());
     }
 }

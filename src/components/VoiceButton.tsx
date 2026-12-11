@@ -10,9 +10,12 @@ import "./voice.css";
 interface Setup { ready: boolean; message: string; folder: string }
 interface Transcript { text: string; audio_seconds: number; took_seconds: number; model: string; translated: boolean; note?: string }
 
+// English first and the default: "any language -> English" makes whisper
+// TRANSLATE, which rewords what was said (it guessed the language and
+// paraphrased). Use it only when speaking Urdu / mixed Urdu-English.
 const MODES = [
-  { id: "auto-en", label: "Any language → English", language: "auto", translate: true },
   { id: "en", label: "English", language: "en", translate: false },
+  { id: "auto-en", label: "Urdu / mixed → English", language: "auto", translate: true },
   { id: "ur", label: "Urdu (Urdu script)", language: "ur", translate: false },
 ];
 
@@ -20,7 +23,7 @@ export default function VoiceButton({ onText, disabled }: { onText: (t: string) 
   const [setup, setSetup] = useState<Setup | null>(null);
   const [state, setState] = useState<"idle" | "recording" | "working">("idle");
   const [secs, setSecs] = useState(0);
-  const [mode, setMode] = useState(() => { try { return localStorage.getItem("aicw-voice-mode") ?? "auto-en"; } catch { return "auto-en"; } });
+  const [mode, setMode] = useState(() => { try { return localStorage.getItem("aicw-voice-mode") ?? "en"; } catch { return "en"; } });
   const [msg, setMsg] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
 

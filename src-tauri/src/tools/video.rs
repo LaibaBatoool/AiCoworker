@@ -524,7 +524,7 @@ fn transcribe_file(path: &Path, info: &VideoInfo, lang: &str, translate: bool) -
     ];
     let timeout = (FFMPEG_TIMEOUT_SECS as f64).max(info.duration_seconds / 4.0) as u64;
     let result = run(&exe("ffmpeg"), &args, timeout).and_then(|_| {
-        let stdout = crate::tools::voice::run_whisper_raw(&s, &tmp, lang, translate, true, WHISPER_TIMEOUT_SECS)?;
+        let stdout = crate::tools::voice::run_whisper_raw(&s, &tmp, lang, translate, true, None, WHISPER_TIMEOUT_SECS)?;
         Ok(parse_timed(&stdout))
     });
     let _ = std::fs::remove_file(&tmp); // the sound never stays on disk
