@@ -370,7 +370,8 @@ fn run_whisper(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, audio_se
     let english_only = model.to_lowercase().contains(".en");
     let started = Instant::now();
     let prompt = if dictation && lang != "ur" { Some(DICTATION_PROMPT) } else { None };
-    let stdout = run_whisper_raw(s, wav, lang, translate, false, prompt, WHISPER_TIMEOUT_SECS)?;
+    let fast = if dictation { Some(audio_seconds) } else { None };
+    let stdout = run_whisper_raw(s, wav, lang, translate, false, prompt, fast, WHISPER_TIMEOUT_SECS)?;
     let mut text = clean_transcript(&stdout);
     let mut note = None;
     if text.chars().count() > MAX_TEXT_CHARS {
@@ -411,9 +412,30 @@ pub(crate) fn model_for(s: &VoiceSetup, lang: &str, translate: bool) -> String {
     model
 }
 
-pub(crate) fn run_whisper_raw(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, timestamps: bool, prompt: Option<&str>, timeout_secs: u64) -> Result<String, String> {
+/// Whisper's encoder always works on a 30-second window, so a 4-second voice
+/// command costs as much as 30 seconds of audio. For a short spoken goal the
+/// window is shrunk to fit the clip (audio context, 50 frames per second, at
+/// least ~8 s so accuracy holds). Files and videos keep the full window.
+pub(crate) fn audio_ctx_for(seconds: f64) -> Option<u32> {
+    if seconds <= 0.0 || seconds > 28.0 {
+        return None;
+    }
+    let frames = ((seconds + 1.0) * 50.0).ceil() as u32;
+    Some(frames.max(400).div_ceil(64) * 64).filter(|f| *f < 1500)
+}
+
+/// Threads: whisper is slower on hyper-threads, so use the physical-core
+/// count (about half the logical processors), 2 to 8.
+fn whisper_threads() -> String {
+    std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(2, 8)).unwrap_or(4).to_string()
+}
+
+/// `fast` = length of a short spoken goal: smaller audio window + greedy
+/// decoding (one guess instead of 5 beams). Several times faster on a CPU.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_whisper_raw(s: &VoiceSetup, wav: &Path, lang: &str, translate: bool, timestamps: bool, prompt: Option<&str>, fast: Option<f64>, timeout_secs: u64) -> Result<String, String> {
     let (cli, model) = (s.cli.clone().unwrap_or_default(), model_for(s, lang, translate));
-    let threads = std::thread::available_parallelism().map(|n| n.get().clamp(1, 8)).unwrap_or(4).to_string();
+    let threads = whisper_threads();
     let english_only = model.to_lowercase().contains(".en");
     let mut cmd = Command::new(&cli);
     cmd.arg("-m").arg(&model).arg("-f").arg(wav).arg("-l").arg(if english_only { "en" } else { lang });
@@ -426,6 +448,12 @@ pub(crate) fn run_whisper_raw(s: &VoiceSetup, wav: &Path, lang: &str, translate:
     }
     if let Some(p) = prompt {
         cmd.arg("--prompt").arg(p);
+    }
+    if let Some(secs) = fast {
+        cmd.args(["-bs", "1", "-bo", "1"]);
+        if let Some(ctx) = audio_ctx_for(secs) {
+            cmd.arg("-ac").arg(ctx.to_string());
+        }
     }
     if let Some(dir) = Path::new(&cli).parent() {
         cmd.current_dir(dir); // its DLLs (whisper.dll, ggml*.dll) sit next to it
@@ -690,6 +718,8 @@ mod tests {
         std::fs::write(dir.join("ggml-small.en.bin"), vec![0u8; 2000]).unwrap();
         let g = transcribe_wav_bytes(&wav(1, 1, 48_000, 16, &d), Some("en"), false, true).unwrap();
         assert!(g.text.contains("ggml-small.en.bin") && g.text.contains("--prompt AI CoWorker") && g.text.contains("-l en"), "{}", g.text);
+        assert!(g.text.contains("-bs 1 -bo 1 -ac 448"), "short goal = greedy + small audio window: {}", g.text);
+        assert!(!t.text.contains("-ac ") && !t.text.contains("-bs 1"), "files keep full accuracy: {}", t.text);
         assert!(g.audio_seconds > 1.7 && g.audio_seconds < 1.9, "0.4 s of silence added at both ends: {}", g.audio_seconds);
         // Urdu: multilingual model, no English prompt
         let u = transcribe_wav_bytes(&wav(1, 1, 48_000, 16, &d), Some("ur"), false, true).unwrap();
@@ -705,6 +735,16 @@ mod tests {
         assert!(!setup().ready);
         std::env::remove_var("AICOWORKER_WHISPER_DIR");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_short_goals_get_a_small_audio_window() {
+        assert_eq!(audio_ctx_for(4.4), Some(448), "at least ~8 s, rounded up to 64");
+        assert_eq!(audio_ctx_for(12.0), Some(704));
+        assert_eq!(audio_ctx_for(29.0), None, "long clips keep the full 30 s window");
+        assert_eq!(audio_ctx_for(0.0), None);
+        let t: usize = whisper_threads().parse().unwrap();
+        assert!((2..=8).contains(&t));
     }
 
     #[test]
