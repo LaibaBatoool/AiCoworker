@@ -135,6 +135,31 @@ const EXECUTABLE_EXTENSIONS: &[&str] = &[
 ];
 
 /// git subcommands that talk to the network or can push data out.
+/// Package managers: these sub-commands DOWNLOAD code from the internet and
+/// usually run its install scripts, or change programs outside the
+/// workspace (finding: `npm install` was rated mutating like `mkdir`).
+/// `npm run`/`npm test` stay mutating: they run scripts already in the folder,
+/// like `python script.py`.
+const PACKAGE_DOWNLOADS: &[(&str, &[&str])] = &[
+    ("npm", &["install", "i", "ci", "add", "update", "upgrade", "up", "exec", "x", "create", "init", "uninstall", "remove", "rm", "un", "publish", "link", "audit", "dlx"]),
+    ("pnpm", &["install", "i", "add", "update", "up", "upgrade", "dlx", "exec", "create", "remove", "rm", "uninstall", "publish", "link"]),
+    ("yarn", &["install", "add", "upgrade", "up", "dlx", "create", "remove", "global", "publish", "link"]),
+    ("bun", &["install", "i", "add", "update", "upgrade", "x", "create", "remove", "rm", "link", "publish"]),
+    ("pip", &["install", "download", "uninstall", "wheel"]),
+    ("pip3", &["install", "download", "uninstall", "wheel"]),
+    ("pipx", &["install", "run", "upgrade", "uninstall", "inject"]),
+    ("uv", &["pip", "add", "sync", "tool", "run", "remove", "python"]),
+    ("conda", &["install", "create", "update", "remove", "env"]),
+    ("cargo", &["install", "add", "update", "fetch", "publish", "uninstall", "remove", "search"]),
+    ("gem", &["install", "update", "uninstall"]),
+    ("go", &["get", "install", "mod"]),
+    ("dotnet", &["add", "restore", "tool", "new", "workload", "nuget"]),
+    ("composer", &["install", "require", "update", "remove", "create-project"]),
+    ("nuget", &["install", "update", "restore"]),
+];
+/// Programs that download and run a package in one step.
+const PACKAGE_RUNNERS: &[&str] = &["npx", "pnpx", "bunx", "uvx"];
+
 const GIT_NETWORK_SUBCOMMANDS: &[&str] = &[
     "clone", "fetch", "pull", "push", "remote", "submodule", "ls-remote",
 ];
@@ -265,6 +290,44 @@ fn uses_env_expansion(normalised: &str) -> bool {
     })
 }
 
+/// npm install, pip install, python -m pip install, npx …, in any segment.
+fn downloads_packages(norm: &str) -> bool {
+    for seg in segments(norm) {
+        let w = words(seg);
+        for (i, word) in w.iter().enumerate() {
+            let prog = program_name(word);
+            if PACKAGE_RUNNERS.contains(&prog) {
+                return true;
+            }
+            // `python -m pip install x`, `py -m pip install x`
+            if prog == "-m" {
+                continue;
+            }
+            let next: Vec<&str> = w[i + 1..].iter().map(|s| s.as_str()).filter(|s| !s.starts_with('-')).take(2).collect();
+            let prog = if matches!(prog, "python" | "python3" | "py") && w.get(i + 1).map(|s| s == "-m").unwrap_or(false) {
+                match w.get(i + 2) {
+                    Some(m) => {
+                        let sub: Vec<&str> = w[i + 3..].iter().map(|s| s.as_str()).filter(|s| !s.starts_with('-')).take(1).collect();
+                        if PACKAGE_DOWNLOADS.iter().any(|(p, subs)| *p == m.as_str() && sub.first().map(|s| subs.contains(s)).unwrap_or(false)) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    None => continue,
+                }
+            } else {
+                prog
+            };
+            if let Some((_, subs)) = PACKAGE_DOWNLOADS.iter().find(|(p, _)| *p == prog) {
+                if next.first().map(|s| subs.contains(s)).unwrap_or(false) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn is_privileged(command: &str) -> bool {
     let norm = normalise(command);
     let ws = all_words(&norm);
@@ -280,6 +343,9 @@ fn is_privileged(command: &str) -> bool {
     }
 
     // git network subcommands: `git push`, `git -C x fetch`, ...
+    if downloads_packages(&norm) {
+        return true;
+    }
     for (i, w) in ws.iter().enumerate() {
         if program_name(w) == "git"
             && ws[i + 1..].iter().take(4).any(|s| GIT_NETWORK_SUBCOMMANDS.contains(&s.as_str()))
@@ -528,7 +594,7 @@ mod tests {
         check(
             &[
                 "python script.py",             // runs code inside the workspace
-                "npm install",
+                "npm run build",                // runs a script already in the folder (npm install is privileged now)
                 "mkdir build",
                 "copy a.txt b.txt",
                 "move a.txt sub\\a.txt",
@@ -584,5 +650,22 @@ mod refused_tests {
         for c in ["dir", "git status", "echo aicoworker rocks > a.txt"] {
             assert!(refused_reason(c).is_none(), "should not refuse: {}", c);
         }
+    }
+
+    #[test]
+    fn package_downloads_need_approval() {
+        for c in [
+            "npm install", "npm i express", "npm ci", "npm install -g typescript", "npx create-react-app x",
+            "pnpm add lodash", "yarn add react", "pip install requests", "pip3 install -r requirements.txt",
+            "python -m pip install numpy", "py -m pip install --user flask", "cargo install ripgrep", "cargo add serde",
+            "go get example.com/x", "dotnet add package Newtonsoft.Json", "uvx ruff", "dir && npm install",
+        ] {
+            assert_eq!(classify_command_risk(c), PermissionTier::Privileged, "{}", c);
+        }
+        for c in ["npm run build", "npm test", "npm run tauri dev", "python script.py", "cargo build", "pip list", "pip --version", "npm -v"] {
+            assert_ne!(classify_command_risk(c), PermissionTier::Privileged, "{} runs local code only", c);
+        }
+        assert_eq!(classify_command_risk("pip list"), PermissionTier::Mutating);
+        assert_eq!(classify_command_risk("npm -v"), PermissionTier::Safe);
     }
 }

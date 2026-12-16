@@ -68,9 +68,10 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
         "screen", "screenshot", "clipboard", "copied", "paste", "window", "windows", "running", "process", "processes",
         "close", "quit", "ram", "cpu", "disk space", "storage", "battery", "slow", "laptop", "computer", "my pc", "system info",
     ]),
-    ("audio", "videos and recordings: transcribe speech (local whisper), video facts, timestamped transcripts for summaries, minutes and timelines", &[
+    ("audio", "videos and recordings: transcribe speech (local whisper), video facts, timestamped transcripts for summaries, minutes and timelines, cut clips, save the sound, take pictures of slides, record the screen", &[
         "transcribe", "transcript", "transcription", "audio", "recording", "recorded", ".wav", "voice note", "voice memo", "speech to text",
         "video", "videos", "mp4", "mkv", "mov", "webm", "avi", "mp3", "m4a", "podcast", "lecture", "timeline", "timestamps", "chapters", "minutes of",
+        "clip", "trim", "cut the", "frames", "slides from", "record my screen", "screen recording", "record the screen", "screen record",
     ]),
     ("schedule", "scheduled tasks the agent runs by itself later or regularly", &[
         "schedule", "scheduled", "every day", "every morning", "every evening", "every week", "every weekday", "every monday",
@@ -113,7 +114,7 @@ pub fn group_of(tool: &str) -> &'static str {
         "get_settings" | "change_setting" => "settings",
         "set_reminder" | "list_reminders" | "cancel_reminder" => "reminders",
         "schedule_task" | "list_scheduled_tasks" | "update_scheduled_task" => "schedule",
-        "transcribe_audio" | "video_info" | "transcribe_video" => "audio",
+        "transcribe_audio" | "video_info" | "transcribe_video" | "cut_video" | "extract_frames" | "record_screen" => "audio",
         "system_info" | "list_processes" | "list_windows" | "close_app" | "clipboard_read" | "clipboard_write" | "take_screenshot" => "desktop",
         _ => "core",
     }

@@ -806,6 +806,77 @@ fn transcribe_video_tool(workspace_root: String, args: serde_json::Value) -> Res
     result
 }
 
+/// Mutating: a part of a video/audio file saved as a NEW file (or only its sound).
+#[tauri::command]
+fn cut_video_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<tools::video::CutResult, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let rel = args.get("relative_path").and_then(|v| v.as_str()).ok_or("Missing required argument 'relative_path'")?;
+    let s = |k: &str| args.get(k).and_then(|v| v.as_str());
+    let action = format!("cut_video: {}", rel);
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    snapshot_before(&ws, &action);
+    let result = tools::video::cut_video(&ws, rel, s("start"), s("end"), s("output"), args.get("audio_only").and_then(|v| v.as_bool()).unwrap_or(false), args.get("exact").and_then(|v| v.as_bool()));
+    log_action(&ws, &PermissionTier::Mutating, &action, result.is_ok(), &match &result {
+        Ok(r) => format!("{} ({}-{}, {} MB)", r.saved_to, r.from, r.to, r.size_mb),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
+/// Mutating: pictures from a video saved into a NEW folder.
+#[tauri::command]
+fn extract_frames_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<tools::video::FramesResult, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let rel = args.get("relative_path").and_then(|v| v.as_str()).ok_or("Missing required argument 'relative_path'")?;
+    let times: Vec<String> = args.get("times").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|t| t.as_str().map(String::from).or_else(|| t.as_f64().map(|f| f.to_string()))).collect()).unwrap_or_default();
+    let action = format!("extract_frames: {}", rel);
+    checkpoint(&PermissionTier::Mutating, &action, confirmed)?;
+    snapshot_before(&ws, &action);
+    let result = tools::video::extract_frames(
+        &ws,
+        rel,
+        args.get("mode").and_then(|v| v.as_str()),
+        args.get("every_seconds").and_then(|v| v.as_f64()),
+        &times,
+        args.get("max_frames").and_then(|v| v.as_u64()).map(|n| n as u32),
+        args.get("output_folder").and_then(|v| v.as_str()),
+    );
+    log_action(&ws, &PermissionTier::Mutating, &action, result.is_ok(), &match &result {
+        Ok(r) => format!("{} pictures in {}", r.frames.len(), r.folder),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
+/// Privileged: screen recording (Windows). Blocks until the time is up or the
+/// user presses Stop on the banner. Refused in scheduled runs.
+#[tauri::command]
+fn record_screen_tool(workspace_root: String, args: serde_json::Value, confirmed: bool) -> Result<tools::video::RecordResult, String> {
+    let ws = Workspace::new(&workspace_root)?;
+    let seconds = args.get("seconds").and_then(|v| v.as_u64()).unwrap_or(60).min(u32::MAX as u64) as u32;
+    let with_audio = args.get("with_microphone").and_then(|v| v.as_bool()).unwrap_or(false);
+    let action = format!("record_screen: {} s{}", seconds, if with_audio { " + microphone" } else { "" });
+    checkpoint(&PermissionTier::Privileged, &action, confirmed)?;
+    let result = tools::video::record_screen(&ws, seconds, with_audio, args.get("output").and_then(|v| v.as_str()));
+    log_action(&ws, &PermissionTier::Privileged, &action, result.is_ok(), &match &result {
+        Ok(r) => format!("{} ({}, {} MB{})", r.saved_to, r.duration, r.size_mb, if r.stopped_early { ", stopped by user" } else { "" }),
+        Err(e) => e.clone(),
+    });
+    result
+}
+
+/// UI only (not an agent tool): the recording banner polls this.
+#[tauri::command]
+fn record_screen_state_ui() -> tools::video::RecordingState {
+    tools::video::recording_state()
+}
+
+/// UI only (not an agent tool): the banner's Stop button.
+#[tauri::command]
+fn record_screen_stop_ui() -> bool {
+    tools::video::stop_recording()
+}
+
 // ---- scheduled agent runs (tools/schedules.rs); the scheduler starts in setup() ----
 
 /// The model and the typed API key of this session, kept IN MEMORY ONLY so a
@@ -1858,6 +1929,11 @@ pub fn run() {
             transcribe_audio_tool,
             video_info_tool,
             transcribe_video_tool,
+            cut_video_tool,
+            extract_frames_tool,
+            record_screen_tool,
+            record_screen_state_ui,
+            record_screen_stop_ui,
             schedule_task_tool,
             list_scheduled_tasks_tool,
             update_scheduled_task_tool,

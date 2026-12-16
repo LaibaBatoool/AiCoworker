@@ -653,6 +653,508 @@ pub fn transcribe_video(
 }
 
 // ---------------------------------------------------------------
+// Phase 2: audio for transcribe_audio, cut_video, extract_frames
+// ---------------------------------------------------------------
+
+/// The sound of any video/audio file as 16 kHz mono WAV bytes (for
+/// transcribe_audio on mp3/m4a/…). Same checks as the other video tools.
+pub(crate) fn audio_wav_bytes(workspace: &crate::workspace::Workspace, rel: &str) -> Result<Vec<u8>, String> {
+    let path = media_path(workspace, rel)?;
+    let info = probe(&path, rel)?;
+    if info.audio.is_none() {
+        return Err(format!("'{}' has no sound track, so there is nothing to transcribe.", rel));
+    }
+    if info.duration_seconds > 60.0 * 60.0 {
+        return Err("The audio is longer than 60 minutes; use transcribe_video, or cut it into parts with cut_video.".into());
+    }
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("aicw-audio-{}-{}.wav", std::process::id(), n));
+    let args: Vec<String> = vec![
+        "-hide_banner".into(), "-nostdin".into(), "-loglevel".into(), "error".into(), "-y".into(),
+        "-protocol_whitelist".into(), "file".into(), "-i".into(), file_arg(&path),
+        "-vn".into(), "-sn".into(), "-dn".into(), "-ac".into(), "1".into(), "-ar".into(), "16000".into(), "-c:a".into(), "pcm_s16le".into(),
+        tmp.display().to_string(),
+    ];
+    let r = run(&exe("ffmpeg"), &args, FFMPEG_TIMEOUT_SECS).and_then(|_| std::fs::read(&tmp).map_err(|e| format!("Could not read the converted audio: {}", e)));
+    let _ = std::fs::remove_file(&tmp);
+    r
+}
+
+/// Creates every missing folder of `rel_dir`, one level at a time, each one
+/// checked by the workspace boundary.
+fn ensure_dir(workspace: &crate::workspace::Workspace, rel_dir: &str) -> Result<(), String> {
+    let mut cur = String::new();
+    for part in rel_dir.replace('\\', "/").split('/').filter(|p| !p.is_empty() && *p != ".") {
+        if !cur.is_empty() {
+            cur.push('/');
+        }
+        cur.push_str(part);
+        let p = workspace.resolve(&cur)?;
+        if !p.exists() {
+            std::fs::create_dir(&p).map_err(|e| format!("Could not create folder '{}': {}", cur, e))?;
+        } else if !p.is_dir() {
+            return Err(format!("'{}' is a file, not a folder.", cur));
+        }
+    }
+    Ok(())
+}
+
+/// "lecture.mp4" -> ("", "lecture", "mp4"); "talks/a b.mkv" -> ("talks/", "a b", "mkv")
+fn split_name(rel: &str) -> (String, String, String) {
+    let r = rel.replace('\\', "/");
+    let (dir, file) = match r.rfind('/') {
+        Some(i) => (r[..=i].to_string(), r[i + 1..].to_string()),
+        None => (String::new(), r.clone()),
+    };
+    let (stem, ext) = match file.rfind('.') {
+        Some(i) if i > 0 => (file[..i].to_string(), file[i + 1..].to_lowercase()),
+        _ => (file.clone(), String::new()),
+    };
+    (dir, stem, ext)
+}
+
+/// 90.5 -> "01m30s", 3725 -> "1h02m05s" (safe in file names)
+pub fn ts_for_file(secs: f64) -> String {
+    let t = secs.max(0.0).floor() as u64;
+    let (h, m, s) = (t / 3600, (t % 3600) / 60, t % 60);
+    if h > 0 { format!("{}h{:02}m{:02}s", h, m, s) } else { format!("{:02}m{:02}s", m, s) }
+}
+
+const AUDIO_OUT: &[&str] = &["mp3", "m4a", "wav", "aac", "ogg", "opus", "flac"];
+
+/// Default name of a clip: next to the original, "<name>_01m30s-04m10s.<ext>".
+pub fn clip_name(rel: &str, from: f64, to: f64, audio_only: bool) -> String {
+    let (dir, stem, ext) = split_name(rel);
+    let ext = if audio_only { "mp3".to_string() } else if ext.is_empty() { "mp4".into() } else { ext };
+    format!("{}{}_{}-{}.{}", dir, stem, ts_for_file(from), ts_for_file(to), ext)
+}
+
+/// ffmpeg arguments for a clip (pure; unit-tested).
+pub fn cut_args(input: &Path, output: &Path, from: f64, len: f64, exact: bool, audio_only: bool, has_video: bool) -> Vec<String> {
+    let mut a: Vec<String> = vec!["-hide_banner".into(), "-nostdin".into(), "-loglevel".into(), "error".into(), "-n".into(), "-protocol_whitelist".into(), "file".into()];
+    a.extend(["-ss".into(), format!("{:.3}", from), "-i".into(), file_arg(input), "-t".into(), format!("{:.3}", len)]);
+    let out_ext = output.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if audio_only || !has_video {
+        a.extend(["-vn".into(), "-sn".into(), "-dn".into()]);
+        match out_ext.as_str() {
+            "mp3" => a.extend(["-c:a".into(), "libmp3lame".into(), "-q:a".into(), "2".into()]),
+            "m4a" | "aac" => a.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "160k".into()]),
+            "wav" => a.extend(["-c:a".into(), "pcm_s16le".into()]),
+            _ => {} // ffmpeg's default for the container
+        }
+    } else if exact {
+        if matches!(out_ext.as_str(), "mp4" | "m4v" | "mov" | "mkv") {
+            a.extend(["-c:v".into(), "libx264".into(), "-preset".into(), "veryfast".into(), "-crf".into(), "20".into(), "-pix_fmt".into(), "yuv420p".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "160k".into()]);
+        }
+        a.extend(["-sn".into(), "-dn".into()]);
+    } else {
+        // instant, no quality loss, but starts at the nearest key frame
+        a.extend(["-c".into(), "copy".into(), "-avoid_negative_ts".into(), "make_zero".into(), "-sn".into(), "-dn".into()]);
+    }
+    if matches!(out_ext.as_str(), "mp4" | "m4v" | "mov" | "m4a") {
+        a.extend(["-movflags".into(), "+faststart".into()]);
+    }
+    a.push(file_arg(output));
+    a
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct CutResult {
+    pub saved_to: String,
+    pub from: String,
+    pub to: String,
+    pub duration: String,
+    pub size_mb: f64,
+    pub exact: bool,
+    pub audio_only: bool,
+    pub note: String,
+}
+
+/// Mutating: cut a part of a video/audio file into a NEW file (the original is
+/// never changed), or save only its sound (audio_only, .mp3 by default).
+pub fn cut_video(
+    workspace: &crate::workspace::Workspace,
+    rel: &str,
+    start: Option<&str>,
+    end: Option<&str>,
+    output: Option<&str>,
+    audio_only: bool,
+    exact: Option<bool>,
+) -> Result<CutResult, String> {
+    let path = media_path(workspace, rel)?;
+    let info = probe(&path, rel)?;
+    let total = info.duration_seconds;
+    let from = parse_time(start.unwrap_or(""))?;
+    let to = match end.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(e) => parse_time(e)?,
+        None => total,
+    };
+    if total > 0.0 && from >= total {
+        return Err(format!("start {} is after the end of the file ({}).", fmt_ts(from), info.duration));
+    }
+    let to = if total > 0.0 { to.min(total) } else { to };
+    if to <= from {
+        return Err("'end' must be after 'start'.".into());
+    }
+    if audio_only && info.audio.is_none() {
+        return Err(format!("'{}' has no sound to save.", rel));
+    }
+    let out_rel = match output.map(str::trim).filter(|o| !o.is_empty()) {
+        Some(o) => {
+            let (_, _, ext) = split_name(o);
+            let ok = if audio_only { AUDIO_OUT.contains(&ext.as_str()) } else { MEDIA_EXTS.contains(&ext.as_str()) };
+            if !ok {
+                return Err(format!("output '{}' needs a {} extension.", o, if audio_only { "sound (.mp3, .m4a, .wav…)" } else { "video (.mp4, .mkv, .mov…)" }));
+            }
+            o.to_string()
+        }
+        None => clip_name(rel, from, to, audio_only),
+    };
+    let (dir, _, _) = split_name(&out_rel);
+    ensure_dir(workspace, &dir)?;
+    let out = workspace.resolve(&out_rel)?;
+    if out.exists() {
+        return Err(format!("'{}' already exists. Choose another output name (files are never overwritten).", out_rel));
+    }
+    let len = to - from;
+    let exact = exact.unwrap_or(len <= 600.0);
+    let args = cut_args(&path, &out, from, len, exact, audio_only, info.video.is_some());
+    let timeout = (FFMPEG_TIMEOUT_SECS as f64).max(len * 2.0) as u64;
+    if let Err(e) = run(&exe("ffmpeg"), &args, timeout) {
+        let _ = std::fs::remove_file(&out); // no half-written clip left behind
+        return Err(e);
+    }
+    let made = probe(&out, &out_rel).ok();
+    let size = std::fs::metadata(&out).map(|m| m.len() as f64 / 1_048_576.0).unwrap_or(0.0);
+    Ok(CutResult {
+        saved_to: out_rel.replace('\\', "/"),
+        from: fmt_ts(from),
+        to: fmt_ts(to),
+        duration: made.map(|m| m.duration).unwrap_or_else(|| fmt_ts(len)),
+        size_mb: (size * 10.0).round() / 10.0,
+        exact,
+        audio_only,
+        note: if audio_only {
+            "Saved the sound only. The original file was not changed.".into()
+        } else if exact {
+            "Cut exactly at the given times. The original file was not changed.".into()
+        } else {
+            "Fast cut (no re-encoding): it may start up to a few seconds early, at the nearest key frame. The original file was not changed.".into()
+        },
+    })
+}
+
+/// When to take pictures (pure; unit-tested): sorted, at least 1 s apart,
+/// inside the video, at most `max`.
+pub fn plan_frames(mode: &str, duration: f64, every: Option<f64>, at: &[f64], scenes: &[f64], max: usize) -> Vec<f64> {
+    let last = (duration - 0.2).max(0.0);
+    let mut t: Vec<f64> = match mode {
+        "every" => {
+            let step = every.unwrap_or(0.0).max(if duration > 0.0 { duration / max as f64 } else { 1.0 }).max(1.0);
+            let mut v = Vec::new();
+            let mut x = 0.0;
+            while x <= last && v.len() < max {
+                v.push(x);
+                x += step;
+            }
+            v
+        }
+        "at" => at.to_vec(),
+        // scenes: the first picture, then just after each change (after the fade)
+        _ => std::iter::once(0.5f64.min(last)).chain(scenes.iter().map(|s| s + 0.7)).collect(),
+    };
+    t.retain(|x| *x >= 0.0 && *x <= last + 0.15);
+    t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut out: Vec<f64> = Vec::new();
+    for x in t {
+        if out.last().map(|l| x - l >= 1.0).unwrap_or(true) {
+            out.push(x.min(last));
+        }
+    }
+    out.truncate(max);
+    out
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct FramesResult {
+    pub folder: String,
+    pub frames: Vec<String>,
+    pub times: Vec<String>,
+    pub mode: String,
+    pub note: String,
+}
+
+/// Mutating: save pictures from a video into a NEW folder — at slide/scene
+/// changes (default), every N seconds, or at given times.
+#[allow(clippy::too_many_arguments)]
+pub fn extract_frames(
+    workspace: &crate::workspace::Workspace,
+    rel: &str,
+    mode: Option<&str>,
+    every_seconds: Option<f64>,
+    times: &[String],
+    max_frames: Option<u32>,
+    output_folder: Option<&str>,
+) -> Result<FramesResult, String> {
+    let path = media_path(workspace, rel)?;
+    let info = probe(&path, rel)?;
+    if info.video.is_none() {
+        return Err(format!("'{}' has no picture (it is audio only).", rel));
+    }
+    let max = max_frames.unwrap_or(30).clamp(1, 60) as usize;
+    let mode = match mode.unwrap_or(if !times.is_empty() { "at" } else if every_seconds.is_some() { "every" } else { "scenes" }).trim().to_lowercase().as_str() {
+        "" | "scenes" | "scene" | "slides" => "scenes",
+        "every" | "interval" => "every",
+        "at" | "times" => "at",
+        other => return Err(format!("mode '{}' is not supported: use scenes, every or at.", other)),
+    };
+    let at: Vec<f64> = times.iter().map(|t| parse_time(t)).collect::<Result<_, _>>()?;
+    if mode == "at" && at.is_empty() {
+        return Err("mode 'at' needs a list of times, e.g. [\"1:30\", \"4:10\"].".into());
+    }
+    let scenes = if mode == "scenes" { detect_scenes(&path, &info)? } else { Vec::new() };
+    let plan = plan_frames(mode, info.duration_seconds, every_seconds, &at, &scenes, max);
+    if plan.is_empty() {
+        return Err("None of those times are inside the video.".into());
+    }
+    // a new folder next to the video: lecture_frames, lecture_frames_2, …
+    let (dir, stem, _) = split_name(rel);
+    let base = match output_folder.map(str::trim).filter(|o| !o.is_empty()) {
+        Some(o) => o.trim_end_matches(['/', '\\']).to_string(),
+        None => format!("{}{}_frames", dir, stem),
+    };
+    let mut folder = base.clone();
+    let mut k = 2;
+    while workspace.resolve(&folder)?.exists() {
+        folder = format!("{}_{}", base, k);
+        k += 1;
+    }
+    ensure_dir(workspace, &folder)?;
+    let mut frames = Vec::new();
+    for t in &plan {
+        let name = format!("{}/frame_{}.jpg", folder, ts_for_file(*t));
+        let out = workspace.resolve(&name)?;
+        let args: Vec<String> = vec![
+            "-hide_banner".into(), "-nostdin".into(), "-loglevel".into(), "error".into(), "-n".into(),
+            "-protocol_whitelist".into(), "file".into(), "-ss".into(), format!("{:.3}", t), "-i".into(), file_arg(&path),
+            "-frames:v".into(), "1".into(), "-vf".into(), "scale='min(1920,iw)':-2".into(), "-q:v".into(), "3".into(), file_arg(&out),
+        ];
+        run(&exe("ffmpeg"), &args, 120)?;
+        if out.exists() {
+            frames.push(name);
+        }
+    }
+    let note = match mode {
+        "scenes" if scenes.is_empty() => "No slide or scene changes were found, so only the first picture was saved. Try mode=every.".to_string(),
+        "scenes" => format!("{} pictures: the start and each slide/scene change. read_image_text can read the text on them.", frames.len()),
+        _ => format!("{} pictures saved. read_image_text can read the text on them.", frames.len()),
+    };
+    Ok(FramesResult { folder: folder.replace('\\', "/"), times: plan.iter().map(|t| fmt_ts(*t)).collect(), frames, mode: mode.to_string(), note })
+}
+
+// ---------------------------------------------------------------
+// Phase 3: record_screen (Windows; privileged; never unattended)
+// ---------------------------------------------------------------
+
+pub const MAX_RECORD_SECS: u32 = 30 * 60;
+
+/// Microphone names from `ffmpeg -list_devices true -f dshow -i dummy`.
+pub fn parse_dshow_audio(stderr: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_audio = false; // older ffmpeg: a "DirectShow audio devices" header
+    for line in stderr.lines() {
+        if line.contains("DirectShow audio devices") {
+            in_audio = true;
+            continue;
+        }
+        if line.contains("DirectShow video devices") {
+            in_audio = false;
+            continue;
+        }
+        if line.contains("Alternative name") {
+            continue;
+        }
+        let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) else { continue };
+        if b <= a + 1 {
+            continue;
+        }
+        let name = &line[a + 1..b];
+        if line.contains("(audio)") || (in_audio && !line.contains("(video)")) {
+            if !out.iter().any(|n: &String| n == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// ffmpeg arguments for a screen recording (pure; unit-tested). Fragmented
+/// MP4: if the app or PC stops suddenly, what was recorded still plays.
+pub fn record_args(seconds: u32, mic: Option<&str>, out: &Path) -> Vec<String> {
+    let mut a: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into(), "-n".into()];
+    a.extend(["-thread_queue_size".into(), "512".into(), "-f".into(), "gdigrab".into(), "-framerate".into(), "15".into(), "-draw_mouse".into(), "1".into(), "-i".into(), "desktop".into()]);
+    if let Some(m) = mic {
+        a.extend(["-thread_queue_size".into(), "512".into(), "-f".into(), "dshow".into(), "-i".into(), format!("audio={}", m)]);
+        a.extend(["-map".into(), "0:v".into(), "-map".into(), "1:a".into()]);
+    }
+    a.extend(["-vf".into(), "scale='trunc(min(1920,iw)/2)*2':-2".into(), "-c:v".into(), "libx264".into(), "-preset".into(), "ultrafast".into(), "-crf".into(), "28".into(), "-pix_fmt".into(), "yuv420p".into()]);
+    if mic.is_some() {
+        a.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "128k".into()]);
+    }
+    a.extend(["-t".into(), seconds.to_string(), "-movflags".into(), "+frag_keyframe+empty_moov+default_base_moof".into(), file_arg(out)]);
+    a
+}
+
+struct Recording {
+    stdin: Option<std::process::ChildStdin>,
+    started: Instant,
+    seconds: u32,
+    file: String,
+    stop_asked: bool,
+}
+
+static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
+
+#[derive(Serialize, Debug, Clone)]
+pub struct RecordingState {
+    pub recording: bool,
+    pub elapsed_seconds: u64,
+    pub seconds: u32,
+    pub file: String,
+}
+
+/// For the "● Recording" banner (polled by the UI).
+pub fn recording_state() -> RecordingState {
+    match RECORDING.lock().ok().as_ref().and_then(|g| g.as_ref().map(|r| (r.started.elapsed().as_secs(), r.seconds, r.file.clone()))) {
+        Some((e, s, f)) => RecordingState { recording: true, elapsed_seconds: e, seconds: s, file: f },
+        None => RecordingState { recording: false, elapsed_seconds: 0, seconds: 0, file: String::new() },
+    }
+}
+
+/// The banner's Stop button: asks ffmpeg to finish the file cleanly ("q").
+pub fn stop_recording() -> bool {
+    let Ok(mut g) = RECORDING.lock() else { return false };
+    let Some(r) = g.as_mut() else { return false };
+    r.stop_asked = true;
+    if let Some(mut stdin) = r.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(b"q\n");
+        let _ = stdin.flush();
+    }
+    true
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct RecordResult {
+    pub saved_to: String,
+    pub duration: String,
+    pub size_mb: f64,
+    pub microphone: Option<String>,
+    pub stopped_early: bool,
+    pub note: String,
+}
+
+fn list_mics() -> Vec<String> {
+    let args: Vec<String> = ["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"].iter().map(|s| s.to_string()).collect();
+    // ffmpeg exits with an error here by design ("dummy" is no device): read stderr anyway
+    let mut cmd = Command::new(exe("ffmpeg"));
+    cmd.args(&args).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.output().map(|o| parse_dshow_audio(&String::from_utf8_lossy(&o.stderr))).unwrap_or_default()
+}
+
+/// Privileged: record the screen (optionally with the microphone) into
+/// recordings/screen-<date>.mp4. Waits until the time is up or the user presses
+/// Stop on the banner. Never from a scheduled (unattended) run.
+pub fn record_screen(workspace: &crate::workspace::Workspace, seconds: u32, with_audio: bool, output: Option<&str>) -> Result<RecordResult, String> {
+    if crate::agent::is_unattended() {
+        return Err("Screen recording is never allowed in a scheduled run: nobody is there to see the recording banner.".into());
+    }
+    if seconds == 0 || seconds > MAX_RECORD_SECS {
+        return Err(format!("seconds must be 1 to {} (30 minutes).", MAX_RECORD_SECS));
+    }
+    if !cfg!(windows) {
+        return Err("Screen recording works on Windows only.".into());
+    }
+    if RECORDING.lock().map(|g| g.is_some()).unwrap_or(true) {
+        return Err("A screen recording is already running.".into());
+    }
+    let out_rel = match output.map(str::trim).filter(|o| !o.is_empty()) {
+        Some(o) if o.to_lowercase().ends_with(".mp4") => o.to_string(),
+        Some(o) => return Err(format!("output '{}' must end in .mp4", o)),
+        None => format!("recordings/screen-{}.mp4", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")),
+    };
+    let (dir, _, _) = split_name(&out_rel);
+    ensure_dir(workspace, &dir)?;
+    let out = workspace.resolve(&out_rel)?;
+    if out.exists() {
+        return Err(format!("'{}' already exists.", out_rel));
+    }
+    let mut note = String::new();
+    let mic = if with_audio {
+        let m = list_mics().into_iter().next();
+        if m.is_none() {
+            note.push_str("No microphone was found, so the recording has no sound. ");
+        }
+        m
+    } else {
+        None
+    };
+    let mut cmd = Command::new(exe("ffmpeg"));
+    cmd.args(record_args(seconds, mic.as_deref(), &out)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { NOT_SET_UP.to_string() } else { format!("Could not start ffmpeg: {}", e) })?;
+    let mut se = child.stderr.take().unwrap();
+    let t_err = std::thread::spawn(move || { let mut s = String::new(); let _ = std::io::Read::read_to_string(&mut se, &mut s); s });
+    if let Ok(mut g) = RECORDING.lock() {
+        *g = Some(Recording { stdin: child.stdin.take(), started: Instant::now(), seconds, file: out_rel.clone(), stop_asked: false });
+    }
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {}
+            Err(_) => break None,
+        }
+        if started.elapsed() > Duration::from_secs(seconds as u64 + 60) {
+            let _ = child.kill();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let stop_asked = RECORDING.lock().ok().and_then(|mut g| g.take()).map(|r| r.stop_asked).unwrap_or(false);
+    let err = t_err.join().unwrap_or_default();
+    let elapsed = started.elapsed().as_secs_f64();
+    if !out.exists() || std::fs::metadata(&out).map(|m| m.len() < 1000).unwrap_or(true) {
+        let _ = std::fs::remove_file(&out);
+        let last: String = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(300).collect();
+        return Err(format!("The recording failed{}.", if last.is_empty() { String::new() } else { format!(": {}", last) }));
+    }
+    if status.map(|s| !s.success()).unwrap_or(true) && !stop_asked {
+        note.push_str("ffmpeg stopped unexpectedly; what was recorded up to then is saved. ");
+    }
+    let size = std::fs::metadata(&out).map(|m| m.len() as f64 / 1_048_576.0).unwrap_or(0.0);
+    note.push_str("Everything on the screen is in this video: check it before sharing.");
+    Ok(RecordResult {
+        saved_to: out_rel,
+        duration: fmt_ts(elapsed.min(seconds as f64)),
+        size_mb: (size * 10.0).round() / 10.0,
+        microphone: mic,
+        stopped_early: stop_asked,
+        note,
+    })
+}
+
+// ---------------------------------------------------------------
 // Tests: `cargo test video`
 // ---------------------------------------------------------------
 #[cfg(test)]
@@ -824,5 +1326,104 @@ mod tests {
         assert!(video_info(&ws, "lecture.mp4").unwrap_err().contains("not set up"));
         std::env::remove_var("AICOWORKER_VIDEO_MOCK");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn video_clip_names_and_arguments() {
+        assert_eq!(ts_for_file(90.5), "01m30s");
+        assert_eq!(ts_for_file(3725.0), "1h02m05s");
+        assert_eq!(clip_name("talks/lecture.mp4", 90.0, 250.0, false), "talks/lecture_01m30s-04m10s.mp4");
+        assert_eq!(clip_name("lecture.MKV", 0.0, 10.0, true), "lecture_00m00s-00m10s.mp3");
+        let a = cut_args(Path::new("in.mp4"), Path::new("out.mp4"), 90.0, 160.0, true, false, true).join(" ");
+        assert!(a.contains("-n ") && a.contains("-ss 90.000 -i file:in.mp4 -t 160.000") && a.contains("libx264") && a.ends_with("file:out.mp4"), "{}", a);
+        let fast = cut_args(Path::new("in.mp4"), Path::new("out.mp4"), 0.0, 5.0, false, false, true).join(" ");
+        assert!(fast.contains("-c copy") && !fast.contains("libx264"), "{}", fast);
+        let snd = cut_args(Path::new("in.mp4"), Path::new("out.mp3"), 0.0, 5.0, true, true, true).join(" ");
+        assert!(snd.contains("-vn") && snd.contains("libmp3lame"), "{}", snd);
+    }
+
+    #[test]
+    fn video_frame_times_are_planned() {
+        assert_eq!(plan_frames("scenes", 742.0, None, &[], &[89.0, 249.0, 249.5], 30), vec![0.5, 89.7, 249.7], "changes under 1 s apart give one picture");
+        assert_eq!(plan_frames("every", 100.0, Some(30.0), &[], &[], 30), vec![0.0, 30.0, 60.0, 90.0]);
+        assert_eq!(plan_frames("every", 3600.0, Some(1.0), &[], &[], 10).len(), 10, "capped, and spread over the whole video");
+        assert_eq!(plan_frames("at", 100.0, None, &[150.0, 10.0, 10.4, 50.0], &[], 30), vec![10.0, 50.0], "outside / too close dropped, sorted");
+    }
+
+    #[test]
+    fn video_microphones_are_listed_and_recording_args_built() {
+        let new_style = "[dshow @ 01] \"Integrated Webcam\" (video)\n[dshow @ 01]   Alternative name \"@device_pnp_x\"\n[dshow @ 01] \"Microphone Array (Realtek(R) Audio)\" (audio)\n[dshow @ 01]   Alternative name \"@device_cm_y\"\n";
+        assert_eq!(parse_dshow_audio(new_style), vec!["Microphone Array (Realtek(R) Audio)".to_string()]);
+        let old_style = "[dshow @ 02] DirectShow video devices\n[dshow @ 02]  \"USB Camera\"\n[dshow @ 02] DirectShow audio devices\n[dshow @ 02]  \"Headset Mic\"\n";
+        assert_eq!(parse_dshow_audio(old_style), vec!["Headset Mic".to_string()]);
+        let a = record_args(60, Some("Headset Mic"), Path::new("rec.mp4")).join(" ");
+        assert!(a.contains("-f gdigrab") && a.contains("-i desktop") && a.contains("-f dshow -i audio=Headset Mic") && a.contains("-t 60") && a.contains("frag_keyframe") && a.ends_with("file:rec.mp4"), "{}", a);
+        assert!(!record_args(10, None, Path::new("r.mp4")).join(" ").contains("dshow"));
+        assert!(!recording_state().recording && !stop_recording());
+    }
+
+    #[test]
+    fn video_screen_recording_is_refused_when_unattended_or_too_long() {
+        let dir = std::env::temp_dir().join(format!("aicw_rec_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = crate::workspace::Workspace::new(dir.to_str().unwrap()).unwrap();
+        assert!(record_screen(&ws, 0, false, None).is_err());
+        assert!(record_screen(&ws, MAX_RECORD_SECS + 1, false, None).is_err());
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let r = rt.block_on(crate::agent::UNATTENDED.scope(true, async { record_screen(&ws, 10, false, None) }));
+        assert!(r.unwrap_err().contains("scheduled run"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real ffmpeg (skipped where not installed): cut a clip, save only the
+    /// sound, take pictures at scene changes, never overwrite, and turn an
+    /// mp3 into WAV for transcribe_audio.
+    #[cfg(unix)]
+    #[test]
+    fn video_cut_frames_and_audio_with_real_ffmpeg() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() || Command::new("ffprobe").arg("-version").output().is_err() {
+            eprintln!("ffmpeg not installed: skipped");
+            return;
+        }
+        let _guard = crate::tools::voice::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("AICOWORKER_VIDEO_MOCK");
+        let root = std::env::temp_dir().join(format!("aicw_video2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let made = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=red:s=160x120:d=6:r=10",
+                "-f", "lavfi", "-i", "color=c=blue:s=160x120:d=6:r=10",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=12",
+                "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a",
+                "-c:v", "mpeg4", "-c:a", "aac", "-shortest"])
+            .arg(root.join("talk.mp4"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let ws = crate::workspace::Workspace::new(root.to_str().unwrap()).unwrap();
+
+        let c = cut_video(&ws, "talk.mp4", Some("0:02"), Some("0:07"), None, false, None).unwrap();
+        assert_eq!((c.saved_to.as_str(), c.exact), ("talk_00m02s-00m07s.mp4", true));
+        let d = parse_time(&c.duration).unwrap();
+        assert!((4.0..=6.0).contains(&d), "about 5 s: {}", c.duration);
+        assert!(cut_video(&ws, "talk.mp4", Some("0:02"), Some("0:07"), None, false, None).unwrap_err().contains("already exists"), "never overwrites");
+        let snd = cut_video(&ws, "talk.mp4", None, None, Some("sound/talk.mp3"), true, None).unwrap();
+        assert!(root.join("sound/talk.mp3").exists() && snd.audio_only);
+        assert!(cut_video(&ws, "talk.mp4", Some("0:20"), None, None, false, None).unwrap_err().contains("after the end"));
+        assert!(cut_video(&ws, "talk.mp4", None, None, Some("../out.mp4"), false, None).is_err(), "output stays in the workspace");
+
+        let f = extract_frames(&ws, "talk.mp4", None, None, &[], None, None).unwrap();
+        assert_eq!(f.folder, "talk_frames");
+        assert!(f.frames.len() == 2 && f.frames[0] == "talk_frames/frame_00m00s.jpg", "{:?}", f);
+        let f2 = extract_frames(&ws, "talk.mp4", Some("every"), Some(4.0), &[], None, None).unwrap();
+        assert_eq!((f2.folder.as_str(), f2.frames.len()), ("talk_frames_2", 3), "a new folder, never mixed with the old one");
+        assert!(extract_frames(&ws, "sound/talk.mp3", None, None, &[], None, None).unwrap_err().contains("no picture"));
+
+        let wav = audio_wav_bytes(&ws, "sound/talk.mp3").unwrap();
+        let pcm = crate::tools::voice::read_wav(&wav).unwrap();
+        assert_eq!(pcm.rate, 16_000);
+        assert!(pcm.samples.len() > 16_000 * 10);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

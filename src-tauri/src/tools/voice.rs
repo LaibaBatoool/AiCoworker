@@ -493,7 +493,9 @@ pub(crate) fn run_whisper_raw(s: &VoiceSetup, wav: &Path, lang: &str, translate:
 /// Agent tool: transcribe a .wav file inside the workspace (safe tier).
 pub fn transcribe_audio(workspace: &crate::workspace::Workspace, rel: &str, language: Option<&str>, translate: bool) -> Result<Transcript, String> {
     if !rel.to_lowercase().ends_with(".wav") {
-        return Err("Only .wav files can be transcribed (convert MP3/M4A to WAV first).".into());
+        // mp3, m4a, ogg, flac… (and the sound of a video): ffmpeg makes a WAV first
+        let bytes = crate::tools::video::audio_wav_bytes(workspace, rel)?;
+        return transcribe_wav_bytes(&bytes, language, translate, false);
     }
     let path = workspace.resolve(rel)?;
     let meta = std::fs::metadata(&path).map_err(|_| format!("'{}' does not exist.", rel))?;

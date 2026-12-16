@@ -1169,7 +1169,7 @@ function Stage({ card, root }: { card: Card; root: string }) {
     default:
       if (DESKTOP_TOOLS.includes(card.name)) return <DesktopStage card={card} />;
       if (IMAGE_TOOLS.includes(card.name)) return <ImageStage card={card} workspaceRoot={root} />;
-      if (VIDEO_TOOLS.includes(card.name)) return <VideoStage key={card.id} card={card} />;
+      if (VIDEO_TOOLS.includes(card.name)) return <VideoStage key={card.id} card={card} workspaceRoot={root} />;
       if (emailTool(card.name)) return <EmailStage card={card} />;
       if (calTool(card.name)) return <CalendarStage card={card} />;
                if (notesTool(card.name)) return <NotesStage card={card} />;
